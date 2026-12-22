@@ -15,9 +15,12 @@ const WHERE = { lager: 'i lager', butik: 'i butiken' }
 type Added = Partial<Record<Place, number>>
 /**
  * `unit` is pieces per scan and `from` is what was counted before it. `keyed` means that a number has been given, so the
- * next scan of the same article is another box and is added to it. `back` puts back codes that were waiting, and `linked` says that a new code was linked by it.
+ * next scan of the same article is another box and is added to it. `written` is a total written by hand, and `prev` is what
+ * the number keys replaced then, so that it can be brought back. `back` puts back codes that were waiting, and `linked` says that a new code was linked by it.
  */
-type Hit = { key: number; id: number; add: Added; at: Place; unit: number; before: Record<Place, number | null>; from: Record<Place, number>; keyed?: boolean; back?: () => void; linked?: boolean }
+type Hit = { key: number; id: number; add: Added; at: Place; unit: number; before: Record<Place, number | null>; from: Record<Place, number>; keyed?: boolean; written?: boolean; prev?: { hit: Hit; had: Record<Place, number | null> }; back?: () => void; linked?: boolean }
+/** Whether an older scan belongs to the same box as the one after it: same article, same place, both pieces or both packages. */
+const joins = (older: Hit, h: Hit) => older.id === h.id && !older.keyed && older.at === h.at && older.unit === h.unit
 type Source = 'cam' | 'hand' | 'typed'
 const signed = (n: number) => `${n < 0 ? '−' : '+'}${fmtInt(Math.abs(n))}`
 const addText = (a: Added) => PLACES.filter((p) => a[p]).map((p) => `${signed(a[p]!)} ${WHERE[p]}`).join(', ')
@@ -111,17 +114,18 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
   const w = linking ? s.waiting.find((x) => x.code === linking) : undefined
   const top = hits[0], line = top && s.line(top.id)
   const field: Place = top && !top.add[place] ? top.at : place
-  // The scans in a row of this article, back to the last time a number was given for it. The keypad replaces these scans.
-  const end = hits.findIndex((h, i) => i > 0 && (h.id !== top.id || h.keyed))
+  // The scans in a row that make up the latest box, back to the last time a number was given. The keypad replaces these scans.
+  const end = hits.findIndex((h, i) => i > 0 && !joins(h, hits[i - 1]))
   const run = hits.slice(0, end < 0 ? hits.length : end), base: Hit = run[run.length - 1]
   const here = base ? (line![field] ?? 0) - base.from[field] : 0
-  const unit = base && run.every((h) => h.unit === base.unit) && here % base.unit === 0 ? base.unit : 1
+  const unit = base && here % base.unit === 0 ? base.unit : 1
   const many = pad.key === top?.key ? pad.s || '0' : String(Math.max(0, here / unit))
   /** Makes the row of scans one step with a number of its own. */
-  const settle = (total: number, from = base.from[field]) => {
+  const settle = (total: number, written = false) => {
     const add: Added = {}, backs = run.flatMap((x) => x.back ?? [])
     for (const p of PLACES) add[p] = p === field ? total - (base.before[p] ?? 0) : run.reduce((n, h) => n + (h.add[p] ?? 0), 0)
-    const one: Hit = { ...top, add, at: field, unit, before: base.before, from: { ...base.from, [field]: from }, keyed: true, back: backs.length ? () => backs.forEach((f) => f()) : undefined, linked: run.some((x) => x.linked) }
+    const c = s.counts.get(top.id), prev = top.written && !written ? { hit: top, had: { lager: c?.lager ?? null, butik: c?.butik ?? null } } : top.prev
+    const one: Hit = { ...top, add, at: field, unit, before: base.before, from: { ...base.from, [field]: Math.min(base.from[field], total) }, keyed: true, written, prev, back: backs.length ? () => backs.forEach((f) => f()) : undefined, linked: run.some((x) => x.linked) }
     setHits((h) => [one, ...h.slice(run.length)])
   }
   const press = (d: string) => {
@@ -131,33 +135,38 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
     const total = base.from[field] + Number(t) * unit
     if (total > 999999) { beep(false); return toast('Antalet kan vara högst 999 999.', { bad: true }) }
     setPad({ key: top.key, s: t })
-    s.setCount(top.id, field, total)
     settle(total)
+    s.setCount(top.id, field, total)
   }
   const step = (d: number) => {
     const now = line![field] ?? 0, next = Math.min(999999, Math.max(0, now + d))
     s.setCount(top.id, field, next)
     setPad({ key: 0, s: '' })
-    setHits(([h, ...rest]) => [{ ...h, add: { ...h.add, [field]: (h.add[field] ?? 0) + next - now }, from: { ...h.from, [field]: Math.min(h.from[field], next) } }, ...rest])
+    setHits((l) => l.map((h, i) => {
+      if (i >= run.length) return h
+      const n = { ...h, from: { ...h.from, [field]: Math.min(h.from[field], next) } }
+      return i ? n : { ...n, add: { ...h.add, [field]: (h.add[field] ?? 0) + next - now }, keyed: true }
+    }))
   }
-  /** Back to how it was before the latest scan, with everything entered since then. */
+  /** Back to how it was before the latest scan, with everything entered since then. A total written by hand is a step of its own. */
   const undo = () => {
     if (!top) return
-    for (const p of PLACES) s.setCount(top.id, p, top.before[p])
-    top.back?.()
+    const prev = top.linked ? undefined : top.prev, had = prev?.had ?? top.before
+    for (const p of PLACES) s.setCount(top.id, p, had[p])
+    if (!prev) top.back?.()
     setPad({ key: 0, s: '' })
-    setHits((h) => h.slice(1))
+    setHits((h) => (prev ? [prev.hit, ...h.slice(1)] : h.slice(1)))
   }
   // Several scans of the same article in a row are shown as one.
   const runs: { key: number; id: number; add: Added; keyed?: boolean }[] = []
-  for (const h of hits) {
+  for (const [i, h] of hits.entries()) {
     const r = runs[runs.length - 1]
-    if (r?.id === h.id && !h.keyed) for (const p of PLACES) r.add[p] = (r.add[p] ?? 0) + (h.add[p] ?? 0)
+    if (i && joins(h, hits[i - 1])) for (const p of PLACES) r.add[p] = (r.add[p] ?? 0) + (h.add[p] ?? 0)
     else runs.push({ key: h.key, id: h.id, add: { ...h.add } })
   }
   // A total written by hand holds from now on. What is scanned after it is added.
   const editedRef = useRef(() => {})
-  editedRef.current = () => { if (!top) return; setPad({ key: 0, s: '' }); settle(s.counts.get(top.id)?.[field] ?? 0, 0) }
+  editedRef.current = () => { if (!top) return; setPad({ key: 0, s: '' }); settle(s.counts.get(top.id)?.[field] ?? 0, true) }
   const camera = () => { localStorage.removeItem('xv-hand'); setUseCam(true) }
   const send = () => { const v = manual; setManual(''); if (v.trim()) onCode(v, 'typed') }
   return (

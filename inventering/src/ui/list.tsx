@@ -74,7 +74,7 @@ export function ListView({ onOpen, onScan }: { onOpen: (id: number) => void; onS
       <DocHead onInvs={() => setDlg('invs')} />
       <div class="tools">
         <label class="search"><Icon n="search" s={18} />
-          <input type="search" value={q} placeholder="Sök namn, art.nr eller EAN" aria-label="Sök artikel" enterKeyHint="search"
+          <input type="search" value={q} placeholder="Sök namn, art.nr, EAN" aria-label="Sök artikel" enterKeyHint="search"
             onInput={(e) => setQ(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') e.currentTarget.blur()

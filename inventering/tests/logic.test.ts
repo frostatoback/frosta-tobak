@@ -206,6 +206,21 @@ describe('handskanner', () => {
       expect([f.text, k[f.start].before, f.avg]).toEqual([C, '15', 12])
     }
   })
+  it('skiljer ett antal som skrivs precis före skanningen från koden', () => {
+    const E = '7340000000116', U = '036000291452', q = 'https://id.gs1.org/01/07340000000116', web = 'https://example.com/a'
+    for (const [n, code] of [['10', E], ['100', E], ['20', E], ['17', U], ['10', U], ['5', E], ['12', '40170725'], ['12', q], ['12', web], ['5', web]] as const) for (const ms of [90, 150, 190]) {
+      const k = keys([[n, 120], [code[0], ms], [code.slice(1), 12]]), f = findScan(k)
+      expect([n, f.text, k[f.start].before]).toEqual([n, code, n])
+    }
+    // The figure before the last one came before the burst began.
+    const k = keys([['0', 0], [U[0], 150], [U.slice(1), 12]])
+    expect([findScan(k, 300).text, findScan(k, 5000).text]).toEqual([U, '0' + U])
+  })
+  it('tar inte snabbt skrivna siffror för en skanning', () => {
+    const at = (s: string, gaps: number[]) => { let t = 0; return [...s].map((ch, i) => ({ t: (t += i ? gaps[i - 1] : 0), ch, before: s.slice(0, i) })) }
+    for (const [s, g] of [['96681', [163, 38, 167, 39]], ['12500', [154, 38, 152, 37]], ['12500', [120, 45, 130, 45]]] as const) { const f = findScan(at(s, [...g])); expect(readBurst(f.text, f.avg, 'text', f.stalls)).toBe(null) }
+    const f = findScan(at('96681', [12, 150, 12, 12])); expect(readBurst(f.text, f.avg, 'text', f.stalls)).toEqual({ code: '96681' })
+  })
   it('hittar artikelnumret i GS1-koder och länkar', () => {
     expect(gtinIn('010731204001734817271231' + '10AB12')).toBe('7312040017348')
     expect(gtinIn('(01)07312040017348(10)AB12')).toBe('7312040017348')

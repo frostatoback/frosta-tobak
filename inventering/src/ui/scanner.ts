@@ -10,9 +10,11 @@ import { beep, toast } from './kit.tsx'
 const listeners: ((code: string) => void)[] = []
 
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
-interface Burst { el: Field | null; from: number | null; to: number | null; keys: Key[]; last: number; ime: boolean }
+interface Burst { el: Field | null; from: number | null; to: number | null; keys: Key[]; last: number; ime: boolean; since: number }
 let burst: Burst | null = null
 let timer = 0
+/** The last key that was not part of a scan. */
+let lastKey = -Infinity
 /** Until when a late Enter or Tab still belongs to a scan that has been taken care of. */
 let mute = 0
 
@@ -22,15 +24,15 @@ const isCell = (el: Field | null, ean: boolean) => !!el?.classList.contains('cel
 
 function begin(el: Field | null, now: number): Burst {
   const text = el instanceof HTMLSelectElement || el?.type === 'date' ? null : el
-  return { el, from: text?.selectionStart ?? null, to: text?.selectionEnd ?? null, keys: [], last: now, ime: false }
+  return { el, from: text?.selectionStart ?? null, to: text?.selectionEnd ?? null, keys: [], last: now, ime: false, since: now - lastKey }
 }
 /** What came since the burst began. Some tablets hide the keys from the page, so then it is read from the field. */
-function content(b: Burst): { text: string; before: string; avg: number } | null {
+function content(b: Burst): { text: string; before: string; avg: number; stalls: number } | null {
   if (!b.keys.length) return null
-  if (!b.ime) { const f = findScan(b.keys); return { text: f.text, before: b.keys[f.start].before, avg: f.avg } }
+  if (!b.ime) { const f = findScan(b.keys, b.since); return { text: f.text, before: b.keys[f.start].before, avg: f.avg, stalls: f.stalls } }
   if (!b.el || b.from == null || b.to == null) return null
   const before = b.keys[0].before, text = b.el.value.slice(b.from, b.el.value.length - (before.length - b.to))
-  return { text, before, avg: (b.last - b.keys[0].t) / Math.max(1, text.length - 1) }
+  return { text, before, avg: (b.last - b.keys[0].t) / Math.max(1, text.length - 1), stalls: 0 }
 }
 function put(el: Field, value: string) {
   if (el.value !== value) el.value = value
@@ -42,8 +44,9 @@ function finish(e?: KeyboardEvent): boolean {
   clearTimeout(timer)
   burst = null
   if (!b || !c || !listeners.length) return false
-  const read = readBurst(c.text, c.avg, !b.el ? 'none' : isCell(b.el, false) ? 'number' : 'text')
+  const read = readBurst(c.text, c.avg, !b.el ? 'none' : isCell(b.el, false) ? 'number' : 'text', c.stalls)
   if (!read) return false
+  lastKey = -Infinity
   e?.preventDefault()
   e?.stopImmediatePropagation()
   if (!e) mute = b.last + 700
@@ -89,7 +92,7 @@ function onKey(e: KeyboardEvent) {
   if (!el && e.key === ' ' && burst.keys.length > 2) e.preventDefault()
   if (hidden) burst.ime = true
   burst.keys.push({ t: now, ch: hidden ? '' : e.key, before: el?.value ?? '' })
-  burst.last = now
+  burst.last = lastKey = now
   again()
 }
 function onInput(e: Event) {

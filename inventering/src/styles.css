@@ -114,7 +114,7 @@ progress::-moz-progress-bar { background: var(--ok) }
 .c-tot em { font-style: normal; font-size: 13px; font-weight: 500; color: var(--red) }
 
 .cell { width: 100%; height: 44px; padding: 0 8px; border: 1px solid #93938c; border-radius: 4px; background: var(--paper); text-align: right; text-overflow: ellipsis }
-.tbody .cell:is(.lager, .butik) { padding-inline: 5px }
+.tbody .cell:is(.lager, .butik, .cost) { padding-inline: 5px }
 .cell.eanPack, .cell.eanUnit { text-align: left; font-size: 14px }
 .cell::placeholder, .search input::placeholder { color: #6e6e69; opacity: 1 }
 [type=search]::-webkit-search-cancel-button { filter: grayscale(1) }
