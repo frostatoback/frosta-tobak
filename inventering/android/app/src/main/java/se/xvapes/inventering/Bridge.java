@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import java.io.File;
@@ -84,6 +85,18 @@ final class Bridge {
         Intent i = new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         i.setClipData(android.content.ClipData.newRawUri("", u));
         app.runOnUiThread(() -> app.open(Intent.createChooser(i, "Dela filen")));
+    }
+
+    /** Where "show the on-screen keyboard" is switched on. Android hides it while a scanner is connected as a keyboard. */
+    @JavascriptInterface
+    public void keyboardSettings() {
+        app.runOnUiThread(() -> {
+            try {
+                app.startActivity(new Intent(Settings.ACTION_HARD_KEYBOARD_SETTINGS));
+            } catch (RuntimeException e) {
+                app.open(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
+            }
+        });
     }
 
     @JavascriptInterface

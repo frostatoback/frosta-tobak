@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks'
-import { fmtInt, fmtMoney } from '../lib/num.ts'
+import { fmtInt, fmtMoney, eanKey } from '../lib/num.ts'
 import { isCounted, lineQty, lineTotal, OWN_GROUP, useStore } from '../lib/store.ts'
 import { Cell } from './cell.tsx'
 import { confirmBox, Icon, Sheet, Thumb, toast, useOnce } from './kit.tsx'
@@ -23,6 +23,14 @@ export function Detail({ id, onClose, onScan }: { id: number; onClose: () => voi
       </div>
     </div>
   )
+  const picked = async (f: 'eanUnit' | 'eanPack', code: string) => {
+    const old = s.article(id)[f]
+    setScan('')
+    if (old && eanKey(old) === eanKey(code)) return toast(`${code} är redan sparad.`)
+    if (old && !(await confirmBox('Byta EAN?', <p>Artikeln har redan {old} som EAN för {f === 'eanUnit' ? 'styck' : 'paket'}. Den ersätts med {code}.</p>, 'Byt'))) return
+    const c = s.setEan(id, f, code)
+    if (c) toast(c.id === id ? `${code} är redan artikelns andra EAN.` : `${code} används redan av ${c.sku} ${c.name}.`, { bad: true })
+  }
   const ean = (f: 'eanUnit' | 'eanPack', label: string) => (
     <div class="field"><label for={`d-${f}`}>{label}</label>
       <div class="with-btn"><Cell inputId={`d-${f}`} id={id} name={l.name} col={f} value={l[f]} disabled={s.locked} />
@@ -78,7 +86,7 @@ export function Detail({ id, onClose, onScan }: { id: number; onClose: () => voi
           <p class="d-total"><span>{fmtInt(lineQty(l))} st × {l.cost == null ? 'inköpspris saknas' : `${fmtMoney(l.cost)} kr`}</span><strong>{tot == null ? '–' : `${fmtMoney(tot)} kr`}</strong></p>
         </div>
       </div>
-      {scan && <ScanSheet pick={(code) => { const c = s.setEan(id, scan, code); setScan(''); if (c) toast(c.id === id ? `${code} är redan artikelns andra EAN.` : `${code} används redan av ${c.sku} ${c.name}.`, { bad: true }) }} title={scan === 'eanUnit' ? 'Skanna EAN för styck' : 'Skanna EAN för paket'} onClose={() => setScan('')} />}
+      {scan && <ScanSheet pick={(code) => void picked(scan, code)} title={scan === 'eanUnit' ? 'Skanna EAN för styck' : 'Skanna EAN för paket'} onClose={() => setScan('')} />}
     </Sheet>
   )
 }

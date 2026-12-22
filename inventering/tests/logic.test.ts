@@ -1,3 +1,4 @@
+import { gtinIn, readBurst, scanStart } from '../src/lib/scancode.ts'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -184,5 +185,40 @@ describe('rättat efter granskning', () => {
     const p = await planImport(f, s)
     expect(p.twice).toEqual([a.sku]); expect(p.unknown).toEqual(['Okänd', `${a.sku}x`]); expect(p.values.get(id)).toEqual({ lager: 5, cost: 250 })
     await expect(planImport(new File([new Uint8Array([0x50, 0x4b, 3, 4, 9, 9])], 'x.xlsx'), s)).rejects.toThrow('skadad')
+  })
+})
+
+describe('handskanner', () => {
+  const keys = (parts: [string, number][]) => { let t = 0, before = ''; const out: { t: number; ch: string; before: string }[] = []; for (const [s, gap] of parts) for (const ch of s) { t += gap; out.push({ t, ch, before }); before += ch } return out }
+  const text = (k: ReturnType<typeof keys>) => k.slice(scanStart(k)).map((x) => x.ch).join('')
+  it('håller isär skrivet antal och skanning', () => {
+    expect(text(keys([['24', 120], ['7', 300], ['312040017348', 12]]))).toBe('7312040017348')
+    expect(text(keys([['6', 100], ['7', 180], ['312040017348', 12]]))).toBe('7312040017348')
+  })
+  it('klarar att Bluetooth hackar mitt i en kod', () => {
+    expect(text(keys([['73120', 15], ['4', 150], ['0017348', 15]]))).toBe('7312040017348')
+    expect(text(keys([['73', 15], ['1', 90], ['2040', 15], ['0', 190], ['17348', 15]]))).toBe('7312040017348')
+  })
+  it('hittar artikelnumret i GS1-koder och länkar', () => {
+    expect(gtinIn('010731204001734817271231' + '10AB12')).toBe('7312040017348')
+    expect(gtinIn('(01)07312040017348(10)AB12')).toBe('7312040017348')
+    expect(gtinIn(']d20107312040017348')).toBe('7312040017348')
+    expect(gtinIn('https://id.gs1.org/01/07312040017348/10/AB')).toBe('7312040017348')
+    expect(gtinIn('httpsÖ--id.gs1.org-01-07312040017348')).toBe('7312040017348')
+    expect(gtinIn('https://verify.example.com/01234567890123')).toBe(null)
+    expect(gtinIn('7312040017348')).toBe(null)
+    expect(gtinIn('01073120400173')).toBe(null)
+  })
+  it('skiljer streckkod, QR-kod och en person som skriver', () => {
+    expect(readBurst('7312040017348', 20, 'text')).toEqual({ code: '7312040017348' })
+    expect(readBurst('7312040017348', 55, 'number')).toEqual({ code: '7312040017348' })
+    expect(readBurst('123456', 12, 'number')).toEqual({ code: '123456' })
+    expect(readBurst('54321', 40, 'number')).toEqual({ code: '54321' })
+    expect(readBurst('1234567890', 12, 'number')).toEqual({ code: '1234567890' })
+    expect(readBurst('12345', 12, 'none')).toEqual({ code: '12345' })
+    expect(readBurst('0104006381333931172712311012AB', 12, 'none')).toEqual({ code: '4006381333931' })
+    expect(readBurst('https://verify.example.com/8412345678', 15, 'text')).toBe('other')
+    expect(readBurst('12345678901234567890', 15, 'number')).toBe('other')
+    for (const [t, ms] of [['blueberry', 45], ['Andersson', 40], ['elux salt', 45], ['1234', 10], ['12500', 60], ['7312040017348', 110]] as const) expect(readBurst(t, ms, 'text')).toBe(null)
   })
 })

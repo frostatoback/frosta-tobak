@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
+import { openDB, type DBSchema, type IDBPDatabase, type StoreNames } from 'idb'
 import { useEffect, useState } from 'preact/hooks'
 import { DEFAULT_EXCLUDED, HIDDEN_WITHOUT_TWIN } from './catalog.ts'
 import { cleanEan, eanKey, isoDate } from './num.ts'
@@ -29,6 +29,7 @@ export interface Backup {
   cats: Cat[]
   settings: Omit<Settings, 'wcKey' | 'wcSecret'>
   waiting: Record<string, Waiting[]>
+  active: string
   report: SyncReport | null
 }
 
@@ -91,6 +92,20 @@ export class Store {
   subscribe(f: () => void) { this.subs.add(f); return () => { this.subs.delete(f) } }
   private emit() { this.linesMemo = null; for (const f of [...this.subs]) f() }
 
+  /** Commits at once instead of waiting for the page, so a value is kept even if the app is closed in the same moment. */
+  private put<K extends StoreNames<Schema>>(name: K, v: Schema[K]['value'], key?: Schema[K]['key']) {
+    const tx = this.db.transaction(name, 'readwrite')
+    void tx.store.put(v, key as never).catch(() => {})
+    tx.commit()
+    return tx.done
+  }
+  private del<K extends StoreNames<Schema>>(name: K, key: Schema[K]['key']) {
+    const tx = this.db.transaction(name, 'readwrite')
+    void tx.store.delete(key).catch(() => {})
+    tx.commit()
+    return tx.done
+  }
+
   private write(p: Promise<unknown>) {
     p.then(
       () => { if (this.saveError) { this.saveError = ''; this.emit() } },
@@ -138,7 +153,7 @@ export class Store {
     this.counts = new Map((await this.db.getAllFromIndex('counts', 'inv', this.active)).map((c) => [c.id, c]))
     this.lineCache.clear()
     this.listV++
-    this.write(this.db.put('meta', this.active, 'active'))
+    this.write(this.put('meta', this.active, 'active'))
     this.emit()
   }
 
@@ -149,7 +164,7 @@ export class Store {
       closing: defaultClosing(), bilaga: '', madeBy: prev?.madeBy ?? '', attestedBy: prev?.attestedBy ?? '',
       madeDate: isoDate(), created: Date.now(), ...v,
     }
-    await this.write(this.db.put('inventories', inv))
+    await this.write(this.put('inventories', inv))
     this.invs = [inv, ...this.invs]
     await this.setActive(inv.id)
   }
@@ -158,7 +173,7 @@ export class Store {
     if (this.locked && !('lockedAt' in v)) return
     const next = { ...this.inv, ...v }
     this.invs = this.invs.map((i) => (i.id === next.id ? next : i))
-    this.write(this.db.put('inventories', next))
+    this.write(this.put('inventories', next))
     this.emit()
   }
 
@@ -249,10 +264,10 @@ export class Store {
     this.lineCache.delete(id)
     if (c.lager == null && c.butik == null) {
       this.counts.delete(id)
-      this.write(this.db.delete('counts', [c.inv, id]))
+      this.write(this.del('counts', [c.inv, id]))
     } else {
       this.counts.set(id, c)
-      this.write(this.db.put('counts', c))
+      this.write(this.put('counts', c))
     }
     this.emit()
   }
@@ -275,7 +290,7 @@ export class Store {
   }
   private saveWaits(f: (all: Record<string, Waiting[]>) => Record<string, Waiting[]>) {
     this.waits = f(this.waits)
-    this.write(this.db.put('meta', this.waits, 'waiting'))
+    this.write(this.put('meta', this.waits, 'waiting'))
     this.emit()
   }
 
@@ -286,7 +301,7 @@ export class Store {
     this.arts.set(id, a)
     this.lineCache.delete(id)
     if ('include' in v) this.listV++
-    this.write(this.db.put('articles', a))
+    this.write(this.put('articles', a))
     this.emit()
   }
   /** Returns false if the inventory is locked and nothing was changed. */
@@ -364,7 +379,7 @@ export class Store {
     this.rows.set(id, r)
     this.lineCache.delete(id)
     this.listV++
-    this.write(this.db.put('catalog', r))
+    this.write(this.put('catalog', r))
     this.emit()
     return id
   }
@@ -384,8 +399,8 @@ export class Store {
     else { this.rows.delete(id); this.arts.delete(id) }
     this.lineCache.delete(id)
     this.write(Promise.all([
-      this.db.delete('counts', [this.active, id]),
-      ...(keep ? [this.db.put('catalog', { ...r, gone: true })] : [this.db.delete('catalog', id), this.db.delete('articles', id)]),
+      this.del('counts', [this.active, id]),
+      ...(keep ? [this.put('catalog', { ...r, gone: true })] : [this.del('catalog', id), this.del('articles', id)]),
     ]))
     this.listV++
     this.emit()
@@ -396,7 +411,7 @@ export class Store {
     if (id < 0 && r?.gone) {
       const nr = { ...r, gone: false }
       this.rows.set(id, nr)
-      this.write(this.db.put('catalog', nr))
+      this.write(this.put('catalog', nr))
     }
     this.patchArticle(id, { include: 'in' })
   }
@@ -404,7 +419,7 @@ export class Store {
   patchSettings(v: Partial<Settings>) {
     this.settings = { ...this.settings, ...v }
     if (v.excluded) { this.listV++ }
-    this.write(this.db.put('meta', this.settings, 'settings'))
+    this.write(this.put('meta', this.settings, 'settings'))
     this.emit()
   }
 
@@ -485,12 +500,12 @@ export class Store {
   async backup(): Promise<Backup> {
     const { wcKey: _k, wcSecret: _s, ...settings } = this.settings
     return {
-      app: 'xvapes-inventering', version: 1, at: Date.now(), settings, waiting: this.waits, cats: this.cats, report: this.report,
+      app: 'xvapes-inventering', version: 1, at: Date.now(), settings, waiting: this.waits, active: this.active, cats: this.cats, report: this.report,
       catalog: await this.db.getAll('catalog'), articles: await this.db.getAll('articles'),
       inventories: await this.db.getAll('inventories'), counts: await this.db.getAll('counts'),
     }
   }
-  markBackup() { this.lastBackup = Date.now(); this.write(this.db.put('meta', this.lastBackup, 'lastBackup')); this.emit() }
+  markBackup() { this.lastBackup = Date.now(); this.write(this.put('meta', this.lastBackup, 'lastBackup')); this.emit() }
 
   async restore(raw: Backup) {
     const b = checkBackup(raw)
@@ -504,7 +519,7 @@ export class Store {
     void tx.objectStore('meta').put(b.report, 'report')
     void tx.objectStore('meta').put(b.waiting, 'waiting')
     void tx.objectStore('meta').put({ ...b.settings, ...keep }, 'settings')
-    void tx.objectStore('meta').delete('active')
+    void tx.objectStore('meta').put(b.active, 'active')
     await tx.done
     await this.load()
   }
@@ -550,6 +565,7 @@ export function checkBackup(raw: unknown): Backup {
     inventories: invs,
     counts: arr(b.counts).map((v): Count => { const x = obj(v); return { inv: str(x.inv), id: int(x.id), lager: pos(x.lager), butik: pos(x.butik), at: int(x.at) } }),
     cats: arr(b.cats).map((v): Cat => { const x = obj(v); return { id: int(x.id), name: str(x.name), parent: int(x.parent), count: int(x.count) } }),
+    active: str(b.active, ''),
     settings: { excluded: ints(set.excluded), sound: set.sound !== false },
     waiting: Object.fromEntries(Object.entries(b.waiting == null ? {} : obj(b.waiting)).map(([k, l]) => [k, arr(l).map((v): Waiting => { const x = obj(v); return { code: str(x.code), lager: pos(x.lager) ?? 0, butik: pos(x.butik) ?? 0 } })])),
     report: rep && { at: int(rep.at), shopTotal: int(rep.shopTotal), added: strs(rep.added), gone: strs(rep.gone), renamed: strs(rep.renamed), countedOut: strs(rep.countedOut) },

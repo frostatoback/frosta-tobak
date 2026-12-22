@@ -301,7 +301,7 @@ function Inventories({ onClose }: { onClose: () => void }) {
       <ul>
         <li>{fmtInt(t.counted)} av {fmtInt(t.n)} artiklar är räknade. De andra tas med som 0.</li>
         {t.noCost > 0 && <li class="err">{missingCost(t.noCost)} och ingår inte i summan.</li>}
-        {wait > 0 && <li class="err">{pl(wait, 'skannad kod är', 'skannade koder är')} inte kopplade till någon artikel och räknas inte. De finns under Skanna.</li>}
+        {wait > 0 && <li class="err">{pl(wait, 'skannad kod är inte kopplad', 'skannade koder är inte kopplade')} till någon artikel och räknas inte. Du hittar {wait === 1 ? 'den' : 'dem'} under Skanna.</li>}
         <li>Summa {fmtMoney(t.sum)} kr</li>
       </ul></>, 'Lås')
     if (ok) { s.lock(); toast('Inventeringen är låst. Spara gärna en säkerhetskopia under Filer.') }

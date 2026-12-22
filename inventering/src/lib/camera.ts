@@ -24,7 +24,7 @@ export const cameraError = (e: unknown) => {
 /** Loads the reader ahead of time, so the first scan is as quick as the rest. */
 export const warmUp = () => void load().catch(() => {})
 
-export interface Camera { stop: () => void; torch?: (on: boolean) => Promise<void> }
+export interface Camera { stop: () => void; /** The code in the picture right now. */ inView: () => string; torch?: (on: boolean) => Promise<void> }
 
 /** Runs the back camera and reports codes. The same code counts again only after it has left the picture. */
 export async function startCamera(video: HTMLVideoElement, onCode: (c: string) => void): Promise<Camera> {
@@ -64,5 +64,5 @@ export async function startCamera(video: HTMLVideoElement, onCode: (c: string) =
   }
   void loop()
   const can = track.getCapabilities?.() as { torch?: boolean } | undefined
-  return { stop, torch: can?.torch ? (v) => track.applyConstraints({ advanced: [{ torch: v } as MediaTrackConstraintSet] }) : undefined }
+  return { stop, inView: () => (performance.now() - seen < 1500 ? last : ''), torch: can?.torch ? (v) => track.applyConstraints({ advanced: [{ torch: v } as MediaTrackConstraintSet] }) : undefined }
 }

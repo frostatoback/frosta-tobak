@@ -69,6 +69,7 @@ export function FilesView() {
           <p>Bokslut {s.inv.closing || 'utan datum'}{s.inv.bilaga && `, bilaga ${s.inv.bilaga}`}. {pl(lines.length, 'rad', 'rader')}, summa <b>{fmtMoney(t.sum)} kr</b>.</p>
           {(!s.inv.madeBy || !s.inv.attestedBy || !s.inv.bilaga || !s.inv.closing || !s.inv.madeDate) && <p class="note">Fyll i {[!s.inv.closing && 'bokslutsdatum', !s.inv.bilaga && 'bilaga nummer', !s.inv.madeBy && 'upprättat av', !s.inv.attestedBy && 'bestyrks av', !s.inv.madeDate && 'upprättat datum'].filter(Boolean).join(', ')} så kommer det med i filen.</p>}
           {t.noCost > 0 && <p class="err">{missingCost(t.noCost)} och ingår inte i summan.</p>}
+          {s.waiting.length > 0 && <p class="err">{pl(s.waiting.length, 'skannad kod är inte kopplad', 'skannade koder är inte kopplade')} till någon artikel och kommer inte med i filen. Du hittar {s.waiting.length === 1 ? 'den' : 'dem'} under Skanna.</p>}
           <fieldset class="radios">
             <label><input type="radio" name="scope" checked={only} onChange={() => setOnly(true)} />Bara artiklar med antal ({fmtInt(pickLines(s.lines(), true).length)})</label>
             <label><input type="radio" name="scope" checked={!only} onChange={() => setOnly(false)} />Alla artiklar ({fmtInt(s.lines().length)})</label>

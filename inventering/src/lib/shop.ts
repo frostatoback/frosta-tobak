@@ -11,6 +11,7 @@ declare global {
       openFile(uri: string, mime: string): void
       shareFile(uri: string, mime: string): void
       beep(ok: boolean): void
+      keyboardSettings?(): void
     }
   }
 }

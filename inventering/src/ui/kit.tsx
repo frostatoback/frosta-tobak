@@ -31,6 +31,8 @@ export function Sheet({ title, onClose, children, wide, foot, kind }: { title: s
   useLayoutEffect(() => {
     const el = ref.current!, from = document.activeElement as HTMLElement | null
     el.showModal()
+    // An Enter from a scanner must not press the close button, which otherwise gets the focus.
+    if (kind === 'scan' || kind === 'try') el.focus()
     open.push(el)
     placeToasts()
     return () => {
@@ -42,7 +44,7 @@ export function Sheet({ title, onClose, children, wide, foot, kind }: { title: s
     }
   }, [])
   return (
-    <dialog ref={ref} class={wide ? 'sheet wide' : 'sheet'} aria-label={title} data-kind={kind}
+    <dialog ref={ref} tabIndex={-1} class={wide ? 'sheet wide' : 'sheet'} aria-label={title} data-kind={kind}
       onCancel={(e) => { e.preventDefault(); onClose() }}
       onMouseDown={(e) => { if (e.target === ref.current) onClose() }}>
       <div class="sheet-in">

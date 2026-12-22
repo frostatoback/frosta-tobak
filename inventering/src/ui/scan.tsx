@@ -1,20 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { cameraError, startCamera, type Camera } from '../lib/camera.ts'
-import { cleanEan, codeOk, eanOk, fmtInt, fold, parseQty, pl } from '../lib/num.ts'
+import { cleanEan, codeOk, eanOk, fmtInt, fold, looksLikeEan, parseQty, pl } from '../lib/num.ts'
 import { useStore } from '../lib/store.ts'
 import { suggest } from '../lib/suggest.ts'
 import type { Waiting } from '../lib/types.ts'
 import { Cell } from './cell.tsx'
 import { beep, calm, confirmBox, Icon, Sheet, Thumb, toast, topKind, useOnce } from './kit.tsx'
+import { gtinIn } from '../lib/scancode.ts'
 import { useHandScanner } from './scanner.ts'
 
 type Place = 'lager' | 'butik'
 const PLACES = ['lager', 'butik'] as const
 const WHERE = { lager: 'i lager', butik: 'i butiken' }
 type Added = Partial<Record<Place, number>>
-/** `back` is set when the scan also linked a new code: it takes the link away again. */
-type Hit = { key: number; id: number; add: Added; before: Record<Place, number | null>; back?: () => void }
-type Source = 'cam' | 'hand'
+/** `unit` is pieces per scan. `back` puts back codes that were waiting, and `linked` says that a new code was linked by it. */
+type Hit = { key: number; id: number; add: Added; at: Place; unit: number; before: Record<Place, number | null>; back?: () => void; linked?: boolean }
+type Source = 'cam' | 'hand' | 'typed'
 const addText = (a: Added) => PLACES.filter((p) => a[p]).map((p) => `+${fmtInt(a[p]!)} ${WHERE[p]}`).join(', ')
 
 /** Counts by scanning. With `pick` it only returns the first code. */
@@ -25,23 +26,25 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
   const [cam, setCam] = useState<Camera | null>(null)
   const [light, setLight] = useState(false)
   // Someone who started with a handheld scanner does not need the camera, and it must not count the same box as well.
-  const [useCam, setUseCam] = useState(!first)
+  const [useCam, setUseCam] = useState(!first && localStorage.getItem('xv-hand') !== '1')
   const [hits, setHits] = useState<Hit[]>([])
   const [linking, setLinkingRaw] = useState('')
   const [manual, setManual] = useState('')
   const [tries, setTries] = useState(0)
+  const [pad, setPad] = useState({ key: 0, s: '' })
   const video = useRef<HTMLVideoElement>(null)
-  const seq = useRef(0)
+  const seq = useRef(0), seenCam = useRef({ code: '', at: 0 })
   // Codes can come faster than the screen is redrawn, so the scanner always reads the latest values here.
   const now = useRef({ linking, place })
   const setLinking = (c: string) => { now.current.linking = c; setLinkingRaw(c) }
   const setPlace = (p: Place) => { now.current.place = p; setPlaceRaw(p); localStorage.setItem('xv-place', p) }
 
-  const count = (id: number, add: Added, back?: () => void) => {
+  const count = (id: number, add: Added, unit: number, back?: () => void, linked?: boolean) => {
     const c = s.counts.get(id), before = { lager: c?.lager ?? null, butik: c?.butik ?? null }
     for (const p of PLACES) if (add[p]) s.addCount(id, p, add[p]!)
     calm()
-    setHits((h) => [{ key: ++seq.current, id, add, before, back }, ...h].slice(0, 60))
+    const p = now.current.place, at = add[p] ? p : p === 'lager' ? 'butik' : 'lager'
+    setHits((h) => [{ key: ++seq.current, id, add, at, unit, before, back, linked }, ...h].slice(0, 500))
   }
   /** Counts a known code. Scans of it that were still waiting belong to the same article and follow along. */
   const known = (f: { id: number; pack: boolean }, code: string, add: Added): boolean => {
@@ -50,18 +53,31 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
     if (why) return no(`${r.name} ingår inte i listan (${why}). Inget räknades.`)
     if (f.pack && !a.packSize) return no(`Paket-EAN för ${r.name}, men antal styck i paketet saknas. Fyll i det på artikeln och skanna igen.`, true)
     const w = s.waiting.find((x) => x.code === code), n = f.pack ? a.packSize! : 1
-    if (w) { s.setWaiting({ code, lager: 0, butik: 0 }); toast(`${code} hör till ${r.name}. Tidigare skanningar som väntade är räknade nu.`) }
     beep(true)
-    count(f.id, { lager: ((add.lager ?? 0) + (w?.lager ?? 0)) * n, butik: ((add.butik ?? 0) + (w?.butik ?? 0)) * n })
+    if (w) {
+      s.setWaiting({ code, lager: 0, butik: 0 })
+      count(f.id, { lager: w.lager * n, butik: w.butik * n }, n, () => s.setWaiting(w))
+      toast(`${code} hör till ${r.name}. Tidigare skanningar som väntade är räknade nu.`)
+    }
+    if (add.lager || add.butik) count(f.id, { lager: (add.lager ?? 0) * n, butik: (add.butik ?? 0) * n }, n)
     return true
   }
   const onCode = (raw: string, src: Source) => {
-    const code = cleanEan(raw), at = now.current.linking
+    const code = gtinIn(raw) ?? cleanEan(raw), at = now.current.linking
     if (!code) return
     if (topKind() !== 'scan') {
       if (src === 'cam') return
       if (topKind() !== 'detail') { beep(false); return toast(`${code} räknades inte. Svara på frågan först.`, { bad: true }) }
       onFront?.()
+    }
+    if (src === 'cam') seenCam.current = { code, at: Date.now() }
+    // Two readers on the same box would count it twice, so the camera goes off when the handheld scanner is used.
+    else if (src === 'hand') {
+      localStorage.setItem('xv-hand', '1')
+      if (useCam && !pick) {
+        setUseCam(false)
+        if (cam?.inView() === code || (seenCam.current.code === code && Date.now() - seenCam.current.at < 6000)) return toast('Kameran hade just räknat den, så den räknas inte igen. Kameran är av nu. Skanna vidare med handskannern.')
+      }
     }
     if (!codeOk(code)) { beep(false); return toast(`"${raw}" är inte en EAN-kod.`, { bad: true }) }
     if (pick) { beep(true); return pick(code) }
@@ -92,7 +108,7 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
   const top = hits[0], line = top && s.line(top.id)
   const undo = () => {
     if (!top) return
-    for (const p of PLACES) if (top.add[p]) s.takeBack(top.id, p, top.add[p]!, top.before[p])
+    for (const p of PLACES) if (top.add[p] != null) s.takeBack(top.id, p, top.add[p]!, top.before[p])
     top.back?.()
     setHits((h) => h.slice(1))
   }
@@ -103,20 +119,41 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
     if (r?.id === h.id) for (const p of PLACES) r.add[p] = (r.add[p] ?? 0) + (h.add[p] ?? 0)
     else runs.push({ key: h.key, id: h.id, add: { ...h.add } })
   }
-  const field: Place = top && !top.add[place] ? PLACES.find((p) => top.add[p]) ?? place : place
-  const send = () => { const v = manual; setManual(''); if (v.trim()) onCode(v, 'hand') }
+  const field: Place = top && !top.add[place] ? top.at : place
+  // The keypad says how many there are in front of you: it replaces the scans in a row of this article, not what was counted earlier.
+  const other = field === 'lager' ? 'butik' : 'lager'
+  const end = hits.findIndex((h) => h.id !== top.id || h.unit !== top.unit || h.at !== field || !!h.add[other])
+  const run = hits.slice(0, end < 0 ? hits.length : end)
+  const many = pad.key === top?.key ? pad.s || '0' : String(run.reduce((n, h) => n + (h.add[field] ?? 0), 0) / (top?.unit ?? 1))
+  const press = (d: string) => {
+    if (!top || !run.length) return
+    const old = pad.key === top.key ? pad.s : ''
+    const t = d === 'back' ? (pad.key === top.key ? old : many).slice(0, -1) : (old + d).replace(/^0+(?=\d)/, '')
+    if (t.length > 5) return
+    const first = run[run.length - 1], n = Number(t) * top.unit, backs = run.flatMap((x) => x.back ?? [])
+    setPad({ key: top.key, s: t })
+    s.setCount(top.id, field, Math.min(999999, (first.before[field] ?? 0) + n))
+    setHits((h) => [{ ...top, add: { [field]: n }, before: first.before, back: backs.length ? () => backs.forEach((f) => f()) : undefined, linked: run.some((x) => x.linked) }, ...h.slice(run.length)])
+  }
+  const camera = () => { localStorage.removeItem('xv-hand'); setUseCam(true) }
+  const send = () => { const v = manual; setManual(''); if (v.trim()) onCode(v, 'typed') }
   return (
     <Sheet title={title ?? 'Skanna och räkna'} onClose={onClose} wide={!pick} kind="scan">
       <div class={pick ? 'scan pick' : w ? 'scan linking' : 'scan'}>
-        <div class="cam">
+        {!useCam && line && !w && !pick && run.length > 0 ? <div class="pad">
+          <p>{top.unit > 1 ? `Hur många paket? ${top.unit} styck i varje.` : 'Hur många är det?'}</p>
+          <output aria-live="polite">{fmtInt(Number(many))}</output>
+          <div class="keys">{['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => <button type="button" key={d} onClick={() => press(d)}>{d}</button>)}
+            <button type="button" class="alt" onClick={camera}>Kamera</button><button type="button" onClick={() => press('0')}>0</button><button type="button" class="alt" aria-label="Sudda en siffra" onClick={() => press('back')}>Sudda</button></div>
+        </div> : <div class="cam">
           {useCam && <video ref={video} playsInline muted aria-label="Kamerabild" />}
           {cam && !w && <span class="frame" />}
           {cam?.torch && !w && <button type="button" class={light ? 'btn torch on' : 'btn torch'} aria-pressed={light} onClick={() => { void cam.torch!(!light).then(() => setLight(!light), () => toast('Lampan gick inte att tända.', { bad: true })) }}>Lampa</button>}
-          {!useCam ? <div class="cam-err"><p>Skanna vidare med handskannern.</p><button type="button" class="btn" onClick={() => setUseCam(true)}>Använd kameran</button></div>
+          {!useCam ? <div class="cam-err"><p>{hits.length ? 'Skanna vidare med handskannern.' : 'Skanna med handskannern.'}</p><button type="button" class="btn" onClick={camera}>Använd kameran</button></div>
             : err ? <div class="cam-err"><p>{err}</p><button type="button" class="btn" onClick={() => setTries((n) => n + 1)}>Försök igen</button></div>
               : !cam ? <p class="cam-err">Startar kameran …</p>
                 : w && <p class="cam-err rest">Kameran väntar medan du kopplar koden.</p>}
-        </div>
+        </div>}
         <div class="scan-side">
           {!pick && <div class="seg" role="radiogroup" aria-label="Var räknar du?">
             {PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={place === p} class={place === p ? 'on' : ''} onClick={() => setPlace(p)}>{p === 'lager' ? 'I lager' : 'I butiken'}</button>)}
@@ -126,7 +163,7 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
             <button class="btn" disabled={!manual.trim()}>OK</button>
           </form>}
           {w && !pick && <LinkEan key={w.code} w={w} last={top?.id} onLater={() => setLinking('')}
-            onDone={(id, pcs, back) => { s.setWaiting({ code: w.code, lager: 0, butik: 0 }); setLinking(''); beep(true); count(id, { lager: w.lager * pcs, butik: w.butik * pcs }, () => { back(); s.setWaiting(w); setLinking(w.code) }) }} />}
+            onDone={(id, pcs, back) => { s.setWaiting({ code: w.code, lager: 0, butik: 0 }); setLinking(''); beep(true); count(id, { lager: w.lager * pcs, butik: w.butik * pcs }, pcs, () => { back(); s.setWaiting(w); setLinking(w.code) }, true) }} />}
           {!w && !pick && (line ? (
             <div class="hit" key={top.key}>
               <div class="hit-top"><Thumb src={line.row?.img ?? ''} name={line.name} size={56} /><div><b>{line.name}</b><span>Art.nr {line.sku || '–'}</span></div><em>{runs[0].add.lager && runs[0].add.butik ? <small>{addText(runs[0].add)}</small> : `+${fmtInt((runs[0].add.lager ?? 0) + (runs[0].add.butik ?? 0))}`}</em></div>
@@ -134,7 +171,7 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
                 <button type="button" disabled={!line[field]} onClick={() => s.addCount(line.id, field, -1)} aria-label="Minska"><Icon n="minus" /></button>
                 <Cell key={field} id={line.id} name={line.name} col={field} value={line[field]} onScan={(c) => codeRef.current(c, 'hand')} />
                 <button type="button" onClick={() => s.addCount(line.id, field, 1)} aria-label="Öka"><Icon n="plus" /></button></div></div>
-              <button type="button" class="btn" onClick={undo}><Icon n="undo" s={18} />{top.back ? 'Fel artikel, koppla om' : 'Ångra senaste skanningen'}</button>
+              <button type="button" class="btn" onClick={undo}><Icon n="undo" s={18} />{top.linked ? 'Fel artikel, koppla om' : 'Ångra senaste skanningen'}</button>
             </div>
           ) : <p class="hint">Rikta kameran mot streckkoden eller använd en handskanner. Varje skanning lägger till 1 styck, eller hela paketet om det är paketets EAN. Har du många likadana skannar du en, skriver antalet och skannar nästa vara direkt.</p>)}
           {!pick && !w && runs.length > 1 && <ol class="hits">{runs.slice(1, 6).map((h) => <li key={h.key}><span>{s.line(h.id)?.name}</span><em>{addText(h.add)}</em></li>)}</ol>}
@@ -181,7 +218,7 @@ function LinkEan({ w, last, onDone, onLater }: { w: Waiting; last?: number; onDo
   const times = PLACES.filter((p) => w[p]).map((p) => `${pl(w[p], 'gång', 'gånger')} ${WHERE[p]}`).join(' och ')
   return (
     <div class="link">
-      <p class="note"><b>{code}</b> är ny, skannad {times}. Tryck på artikeln den hör till, så räknas den och känns igen nästa gång.{!eanOk(code) && ' Kontrollsiffran stämmer inte, så skanna gärna en gång till.'}</p>
+      <p class="note"><b>{code}</b> är ny, skannad {times}. Tryck på artikeln den hör till, så räknas den och känns igen nästa gång.{looksLikeEan(w.code) && !eanOk(w.code) && ' Kontrollsiffran stämmer inte, så skanna gärna en gång till för säkerhets skull.'}{!eanOk(code) && ' Kontrollsiffran stämmer inte, så skanna gärna en gång till.'}</p>
       <div class="link-kind">
         <div class="seg" role="radiogroup" aria-label="Vad gäller koden?">
           <button type="button" role="radio" aria-checked={kind === 'eanUnit'} class={kind === 'eanUnit' ? 'on' : ''} onClick={() => setKind('eanUnit')}>Styck</button>

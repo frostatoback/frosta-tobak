@@ -206,6 +206,17 @@ progress::-moz-progress-bar { background: var(--ok) }
 .cam .frame { position: absolute; inset: 28% 12%; border: 3px solid var(--amber); border-radius: 8px; box-shadow: 0 0 0 999px rgb(20 20 20 / 0.35) }
 .cam-err .btn { color: var(--ink) }
 .cam-err { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; padding: 24px; color: #fff; text-align: center }
+.pad { display: flex; flex-direction: column; gap: 10px; min-width: 0 }
+.pad p { font-weight: 600 }
+.pad output { font-size: 44px; font-weight: 600; line-height: 1.1; text-align: right; padding: 8px 16px; border: 1px solid #b9b9b2; border-radius: var(--r); font-variant-numeric: tabular-nums }
+.keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; flex: 1; grid-auto-rows: minmax(60px, 1fr) }
+.keys button { border: 1px solid #b9b9b2; border-radius: var(--r); background: var(--desk); font-size: 26px; font-weight: 600; touch-action: manipulation }
+.keys button:active { background: #dcdcd6 }
+.keys .alt { font-size: 16px; background: var(--paper) }
+.try { min-height: 112px; display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center }
+.try strong { font-size: 30px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.try .good { color: var(--ok); font-weight: 600 }
+.steps { padding-left: 20px; display: grid; gap: 8px; list-style: decimal }
 .scan-side { display: flex; flex-direction: column; gap: 14px; min-width: 0 }
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--ink); border-radius: var(--r); overflow: hidden }
 .seg button { min-height: 46px; border: 0; background: var(--paper); font-weight: 600 }
@@ -320,9 +331,10 @@ summary::before { content: '+'; width: 20px; font-weight: 600 }
   .doc-fields:not(.open) { display: none } .doc-fields.open { margin-top: 0; grid-template-columns: 1fr 1fr } .doc-fields.open label { grid-column: auto; order: 0; border-top: 1px solid var(--line) } .doc-fields.open label:nth-child(odd) { border-left: 0 }
   .tools { padding: 8px 12px } .tools .search { flex-basis: 100% } .tools .btn { flex: 1 1 140px; font-size: 14px } .tools select { flex: 1 1 100px }
   .scan.linking { grid-template-columns: minmax(0, 1fr) } .linking .cam { display: none }
-  .detail, .scan { grid-template-columns: minmax(0, 1fr) } .d-side { display: grid; grid-template-columns: 96px 1fr; gap: 14px; order: 2 } .d-side .thumb { width: 96px; height: 96px }
+  .pad { order: 2 } .detail, .scan { grid-template-columns: minmax(0, 1fr) } .d-side { display: grid; grid-template-columns: 96px 1fr; gap: 14px; order: 2 } .d-side .thumb { width: 96px; height: 96px }
   .steppers, .d-grid { grid-template-columns: minmax(0, 1fr) }
   .hero { flex-direction: column; align-items: stretch }
   .sum { gap: 6px 16px } .progress { width: auto; flex: 1 1 140px } .grand strong { font-size: 21px } .sum dl { display: none }
 }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important } }
+.sheet:focus { outline: none }
