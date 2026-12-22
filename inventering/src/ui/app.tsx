@@ -7,12 +7,12 @@ import { claim } from '../lib/single.ts'
 import { checkBackup, store, useStore } from '../lib/store.ts'
 import { Detail } from './detail.tsx'
 import { FilesView } from './files.tsx'
-import { beep, Confirms, Icon, toast } from './kit.tsx'
+import { beep, Confirms, Icon, toast, topKind } from './kit.tsx'
 import { ListView } from './list.tsx'
-import { ScanSheet, useHandScanner } from './scan.tsx'
+import { ScanSheet } from './scan.tsx'
+import { useHandScanner } from './scanner.ts'
 import { SettingsView } from './settings.tsx'
 import { ShopView } from './shop.tsx'
-import { getWaiting } from '../lib/waiting.ts'
 import { sync, syncState } from './sync.ts'
 
 const VIEWS = { lista: 'Inventering', butik: 'Butiken', filer: 'Filer', mer: 'Inställningar' }
@@ -111,11 +111,11 @@ export function App() {
   // A code from a handheld scanner counts wherever you are, also with an article open. Other dialogs must be answered first.
   useHandScanner((code) => {
     if (state !== 'ok') return
-    if (document.querySelector('dialog[open]:not([data-kind=detail])')) { beep(false); return toast(`${code} räknades inte. Stäng rutan först.`, { bad: true }) }
+    if (topKind() && topKind() !== 'detail') { beep(false); return toast(`${code} räknades inte. Stäng rutan först.`, { bad: true }) }
     startScan(code)
   })
 
-  const waiting = state === 'ok' && !s.locked ? getWaiting(s.active).length : 0
+  const waiting = state === 'ok' && !s.locked ? s.waiting.length : 0
 
   if (state === 'taken') return (
     <div class="boot"><img src="./icons/icon-192.png" width={96} height={96} alt="" />
@@ -140,7 +140,7 @@ export function App() {
         {view === 'filer' && <FilesView />}
         {view === 'mer' && <SettingsView />}
       </main>
-      {scan && <ScanSheet key={scan.key} first={scan.first} onClose={() => setScan(null)} onOpen={setOpen} />}
+      {scan && <ScanSheet key={scan.key} first={scan.first} onClose={() => setScan(null)} onOpen={setOpen} onFront={() => setOpen(0)} />}
       {open !== 0 && <Detail key={open} id={open} onClose={() => setOpen(0)} onScan={startScan} />}
       <Confirms />
     </div>

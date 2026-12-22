@@ -40,6 +40,9 @@ export interface Count {
   at: number
 }
 
+/** A scanned code that is not linked to an article yet, with how many times it was scanned in each place. */
+export interface Waiting { code: string; lager: number; butik: number }
+
 export interface SnapLine {
   id: number
   sku: string

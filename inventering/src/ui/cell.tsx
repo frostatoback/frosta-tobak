@@ -51,7 +51,7 @@ export function Cell({ id, name, col, value, disabled, index, onMove, onScan, in
   const change = (s: string) => {
     setText(s)
     draft.current = s
-    if (ean) { if (eanOk(s)) save(s); return }
+    if (ean) return save(eanOk(s) ? s : start.current)
     const v = parse(s)
     save(v === undefined ? start.current : v)
   }

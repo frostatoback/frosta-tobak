@@ -2,7 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { useEffect, useState } from 'preact/hooks'
 import { DEFAULT_EXCLUDED, HIDDEN_WITHOUT_TWIN } from './catalog.ts'
 import { cleanEan, eanKey, isoDate } from './num.ts'
-import type { Article, Cat, CatRow, Count, Inventory, Line, SnapLine, SyncReport } from './types.ts'
+import type { Article, Cat, CatRow, Count, Inventory, Line, SnapLine, SyncReport, Waiting } from './types.ts'
 
 interface Schema extends DBSchema {
   catalog: { key: number; value: CatRow }
@@ -28,6 +28,7 @@ export interface Backup {
   counts: Count[]
   cats: Cat[]
   settings: Omit<Settings, 'wcKey' | 'wcSecret'>
+  waiting: Record<string, Waiting[]>
   report: SyncReport | null
 }
 
@@ -83,6 +84,7 @@ export class Store {
 
   /** The latest price set on many articles at once, kept so it can be undone. */
   lastBulk: { cost: number; before: Map<number, number | null> } | null = null
+  private waits: Record<string, Waiting[]> = {}
   /** Set when another window has taken over. Nothing is written after that. */
   lost = false
 
@@ -119,6 +121,7 @@ export class Store {
     this.settings = { ...this.settings, ...(await meta<Partial<Settings>>('settings', {})) }
     this.report = await meta<SyncReport | null>('report', null)
     this.lastBackup = await meta('lastBackup', 0)
+    this.waits = await meta<Record<string, Waiting[]>>('waiting', {})
     if (!this.invs.length) await this.newInventory({})
     else await this.setActive(await meta('active', this.invs[0].id))
     this.lineCache.clear()
@@ -178,6 +181,7 @@ export class Store {
     for (const k of await tx.objectStore('counts').index('inv').getAllKeys(id)) await tx.objectStore('counts').delete(k)
     await tx.done
     this.invs = this.invs.filter((i) => i.id !== id)
+    this.saveWaits(({ [id]: _gone, ...rest }) => rest)
     if (!this.invs.length) await this.newInventory({})
     else await this.setActive(this.active === id ? this.invs[0].id : this.active)
   }
@@ -254,6 +258,25 @@ export class Store {
   }
   addCount(id: number, field: 'lager' | 'butik', n: number) {
     this.setCount(id, field, Math.min(999999, Math.max(0, (this.counts.get(id)?.[field] ?? 0) + n)))
+  }
+
+  /** Takes back a scan. An article that was not counted before becomes not counted again. */
+  takeBack(id: number, field: 'lager' | 'butik', n: number, before: number | null) {
+    const v = (this.counts.get(id)?.[field] ?? 0) - n
+    this.setCount(id, field, v <= 0 ? (before == null ? null : 0) : v)
+  }
+
+  /** Scanned codes in this inventory that nobody has linked yet. Saved at once, so no scan is lost silently. */
+  get waiting(): Waiting[] { return this.waits[this.active] ?? [] }
+  setWaiting(w: Waiting) {
+    if (this.locked) return
+    const rest = this.waiting.filter((x) => x.code !== w.code)
+    this.saveWaits((all) => ({ ...all, [this.active]: w.lager + w.butik > 0 ? [...rest, w] : rest }))
+  }
+  private saveWaits(f: (all: Record<string, Waiting[]>) => Record<string, Waiting[]>) {
+    this.waits = f(this.waits)
+    this.write(this.db.put('meta', this.waits, 'waiting'))
+    this.emit()
   }
 
   article(id: number) { return this.arts.get(id) ?? blankArticle(id) }
@@ -462,7 +485,7 @@ export class Store {
   async backup(): Promise<Backup> {
     const { wcKey: _k, wcSecret: _s, ...settings } = this.settings
     return {
-      app: 'xvapes-inventering', version: 1, at: Date.now(), settings, cats: this.cats, report: this.report,
+      app: 'xvapes-inventering', version: 1, at: Date.now(), settings, waiting: this.waits, cats: this.cats, report: this.report,
       catalog: await this.db.getAll('catalog'), articles: await this.db.getAll('articles'),
       inventories: await this.db.getAll('inventories'), counts: await this.db.getAll('counts'),
     }
@@ -479,6 +502,7 @@ export class Store {
     const keep = { wcKey: this.settings.wcKey, wcSecret: this.settings.wcSecret }
     void tx.objectStore('meta').put(b.cats, 'cats')
     void tx.objectStore('meta').put(b.report, 'report')
+    void tx.objectStore('meta').put(b.waiting, 'waiting')
     void tx.objectStore('meta').put({ ...b.settings, ...keep }, 'settings')
     void tx.objectStore('meta').delete('active')
     await tx.done
@@ -527,6 +551,7 @@ export function checkBackup(raw: unknown): Backup {
     counts: arr(b.counts).map((v): Count => { const x = obj(v); return { inv: str(x.inv), id: int(x.id), lager: pos(x.lager), butik: pos(x.butik), at: int(x.at) } }),
     cats: arr(b.cats).map((v): Cat => { const x = obj(v); return { id: int(x.id), name: str(x.name), parent: int(x.parent), count: int(x.count) } }),
     settings: { excluded: ints(set.excluded), sound: set.sound !== false },
+    waiting: Object.fromEntries(Object.entries(b.waiting == null ? {} : obj(b.waiting)).map(([k, l]) => [k, arr(l).map((v): Waiting => { const x = obj(v); return { code: str(x.code), lager: pos(x.lager) ?? 0, butik: pos(x.butik) ?? 0 } })])),
     report: rep && { at: int(rep.at), shopTotal: int(rep.shopTotal), added: strs(rep.added), gone: strs(rep.gone), renamed: strs(rep.renamed), countedOut: strs(rep.countedOut) },
   }
 }

@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { fmtInt, fmtMoney, fold, looksLikeEan, missingCost, parseMoney, pl } from '../lib/num.ts'
 import { byGroup, isCounted, lineQty, lineTotal, OWN_GROUP, totals, useStore } from '../lib/store.ts'
 import type { Inventory, Line } from '../lib/types.ts'
-import { getWaiting, setWaiting } from '../lib/waiting.ts'
 import { Cell, type Col } from './cell.tsx'
 import { confirmBox, Icon, Sheet, Thumb, toast, useOnce, when } from './kit.tsx'
 
@@ -295,7 +294,7 @@ function Inventories({ onClose }: { onClose: () => void }) {
         ? <p class="note">Priser eller artiklar har ändrats sedan den låstes. Summan går från {fmtMoney(t.sum)} kr till <b>{fmtMoney(now.sum)} kr</b>.</p>
         : <p>Summan är fortfarande {fmtMoney(t.sum)} kr.</p>}</>, 'Lås upp', now.sum !== t.sum)) s.unlock()
   }
-  const wait = getWaiting(s.active).length
+  const wait = s.waiting.length
   const lock = async () => {
     const ok = await confirmBox('Lås inventeringen?', <>
       <p>Listan fryses med dagens namn, priser och antal. Den ändras inte även om butiken eller priserna ändras senare.</p>
@@ -321,7 +320,7 @@ function Inventories({ onClose }: { onClose: () => void }) {
               <span>{[i.bilaga && `Bilaga ${i.bilaga}`, i.lockedAt ? 'Låst' : 'Öppen', `skapad ${when(i.created)}`].filter(Boolean).join(' · ')}</span>
             </button>
             {s.invs.length > 1 && <button type="button" class="ibtn" aria-label={`Ta bort bokslut ${i.closing}`} onClick={async () => {
-              if (await confirmBox('Ta bort inventeringen?', <p>Alla antal i bokslut {i.closing || 'utan datum'} raderas från plattan. Det går inte att ångra.</p>, 'Ta bort', true)) { setWaiting(i.id, []); await s.deleteInventory(i.id) }
+              if (await confirmBox('Ta bort inventeringen?', <p>Alla antal i bokslut {i.closing || 'utan datum'} raderas från plattan. Det går inte att ångra.</p>, 'Ta bort', true)) await s.deleteInventory(i.id)
             }}><Icon n="close" s={18} /></button>}
           </li>
         ))}

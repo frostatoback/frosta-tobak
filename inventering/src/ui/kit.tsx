@@ -24,6 +24,8 @@ export const Icon = ({ n, s = 20 }: { n: IconName; s?: number }) => (
 )
 
 const open: HTMLDialogElement[] = []
+/** What is on top right now: the kind of the front dialog, or '' when none is open. */
+export const topKind = () => (open.length ? open[open.length - 1].dataset.kind ?? 'other' : '')
 export function Sheet({ title, onClose, children, wide, foot, kind }: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean; foot?: ComponentChildren; kind?: string }) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
