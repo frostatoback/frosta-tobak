@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { cleanEan, editMoney, eanOk, fmtInt, fmtMoney, looksLikeEan, parseMoney, parseQty } from '../lib/num.ts'
+import { cleanEan, codeOk, editMoney, eanOk, fmtInt, fmtMoney, looksLikeEan, parseMoney, parseQty } from '../lib/num.ts'
 import { store } from '../lib/store.ts'
 import { toast } from './kit.tsx'
 
-export type Col = 'lager' | 'butik' | 'eanPack' | 'eanUnit' | 'cost'
-export const COL_LABEL: Record<Col, string> = { lager: 'Antal i lager', butik: 'Antal i butiken', eanPack: 'EAN paket', eanUnit: 'EAN st', cost: 'Inköpspris' }
+export type Col = 'lager' | 'butik' | 'eanPack' | 'eanUnit' | 'cost' | 'packSize'
+export const COL_LABEL: Record<Col, string> = { lager: 'Antal i lager', butik: 'Antal i butiken', eanPack: 'EAN paket', eanUnit: 'EAN st', cost: 'Inköpspris', packSize: 'Antal styck i ett paket' }
+const PARSE: Partial<Record<Col, (s: string) => number | null | undefined>> = {
+  cost: parseMoney,
+  packSize: (s) => { const v = parseQty(s); return v === 0 || (v ?? 0) > 9999 ? undefined : v },
+}
 
 interface Props {
   id: number
@@ -18,54 +22,79 @@ interface Props {
   inputId?: string
 }
 
-/** One editable value. Numbers are saved on every keystroke; an EAN is saved when the field is left. */
+// The field being edited. When the app is hidden or closed no blur event comes, so it is saved from here.
+let flush: (() => void) | null = null
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush?.() })
+  window.addEventListener('pagehide', () => flush?.())
+}
+
+/**
+ * One editable value, saved on every keystroke. Whatever is not a valid value gives back the one that was there
+ * before, never a part of what was typed: a barcode scanned into a quantity must not become stock.
+ */
 export function Cell({ id, name, col, value, disabled, index, onMove, onScan, inputId }: Props) {
   const ean = col === 'eanPack' || col === 'eanUnit'
   const [text, setText] = useState<string | null>(null)
   const draft = useRef<string | null>(null)
+  const start = useRef<number | string | null>(null)
   const edit = value == null ? '' : col === 'cost' ? editMoney(value as number) : String(value)
   const shown = value == null ? '' : col === 'cost' ? fmtMoney(value as number) : ean ? String(value) : fmtInt(value as number)
-  const parse = (s: string) => (col === 'cost' ? parseMoney(s) : parseQty(s))
-  const bad = text != null && !ean && parse(text) === undefined
+  const parse = PARSE[col] ?? parseQty
+  const bad = text != null && (ean ? !!text && !codeOk(text) && text.length > 13 : parse(text) === undefined)
 
-  const save = (v: number | null) => (col === 'cost' ? store.patchArticle(id, { cost: v }) : store.setCount(id, col as 'lager' | 'butik', v))
+  const save = (v: number | string | null) => {
+    if (ean) store.setEan(id, col, String(v ?? ''))
+    else if (col === 'cost' || col === 'packSize') store.patchArticle(id, { [col]: v as number | null })
+    else store.setCount(id, col as 'lager' | 'butik', v as number | null)
+  }
   const change = (s: string) => {
     setText(s)
     draft.current = s
-    if (ean) return
+    if (ean) { if (eanOk(s)) save(s); return }
     const v = parse(s)
-    if (v !== undefined) save(v)
+    save(v === undefined ? start.current : v)
   }
   const commitEan = (s: string) => {
     const code = cleanEan(s)
-    if (code === value) return
+    if (code && !codeOk(code)) {
+      save(start.current)
+      return toast(`"${s}" kan inte vara en EAN-kod. Fältet är oförändrat.`, { bad: true })
+    }
     const clash = store.setEan(id, col as 'eanPack' | 'eanUnit', code)
-    if (clash) toast(`${code} används redan av ${clash.sku} ${clash.name}. Koden sparades inte.`, { bad: true })
-    else if (code && !eanOk(code)) toast(`${code} har fel kontrollsiffra. Den är sparad, men kontrollera den gärna.`, { bad: true })
+    if (clash) {
+      save(start.current)
+      toast(clash.id === id ? `${code} är redan artikelns andra EAN. Koden sparades inte.` : `${code} används redan av ${clash.sku} ${clash.name}. Koden sparades inte.`, { bad: true })
+    } else if (code && !eanOk(code)) toast(`${code} har fel kontrollsiffra. Den är sparad, men kontrollera den gärna.`, { bad: true })
   }
   const leave = () => {
     const s = draft.current
     draft.current = null
+    flush = null
     if (s != null) {
-      if (ean) commitEan(s)
-      else if (parse(s) === undefined) toast(`"${s}" är inte ${col === 'cost' ? 'ett giltigt pris' : 'ett giltigt antal'}. Senaste giltiga värdet står kvar.`, { bad: true })
+      if (ean) { if (cleanEan(s) !== start.current) commitEan(s) }
+      else if (parse(s) === undefined) {
+        save(start.current)
+        toast(looksLikeEan(s) ? `${s} är en streckkod. ${COL_LABEL[col]} är oförändrat.` : `"${s}" är inte ${col === 'cost' ? 'ett tydligt pris. Skriv till exempel 1234 eller 32,50' : 'ett giltigt antal'}. Det gamla värdet står kvar.`, { bad: true })
+      }
     }
     setText(null)
   }
-  // The list only draws visible rows. If one is scrolled away mid-edit, no blur event comes.
   const leaveRef = useRef(leave)
   leaveRef.current = leave
-  useEffect(() => () => { if (draft.current != null && ean) leaveRef.current() }, [])
+  // The list only draws visible rows. If one is scrolled away mid-edit, no blur event comes.
+  useEffect(() => () => { if (draft.current != null) leaveRef.current() }, [])
 
-  const start = useRef<number | null>(null)
+  const undo = () => { save(start.current); draft.current = null }
   return (
     <input
       id={inputId} class={`cell ${col}${bad ? ' bad' : ''}`} data-r={index} data-c={col} type="text" autocomplete="off" spellcheck={false}
-      inputMode={col === 'cost' ? 'decimal' : 'numeric'} enterKeyHint={onMove ? 'next' : 'done'} maxLength={ean ? 20 : 14}
-      aria-label={`${COL_LABEL[col]}, ${name}`} aria-invalid={bad || undefined} disabled={disabled} placeholder={ean || col === 'cost' ? '–' : ''}
+      inputMode={col === 'cost' ? 'decimal' : 'numeric'} enterKeyHint={onMove ? 'next' : 'done'} maxLength={40}
+      aria-label={`${COL_LABEL[col]}, ${name}`} aria-invalid={bad || undefined} disabled={disabled} placeholder={col === 'lager' || col === 'butik' ? '' : '–'}
       value={text ?? shown}
       onFocus={(e) => {
-        start.current = typeof value === 'number' ? value : null
+        start.current = ean ? (value ?? '') : value
+        flush = () => leaveRef.current()
         const el = e.currentTarget
         // Select at once, so typing (or a handheld scanner) that starts immediately replaces the old value.
         el.value = edit
@@ -78,16 +107,16 @@ export function Cell({ id, name, col, value, disabled, index, onMove, onScan, in
       onBlur={leave}
       onKeyDown={(e) => {
         const s = e.currentTarget.value
+        // A handheld scanner types into whatever has focus and ends with Enter or Tab. A 13-digit "quantity" is a scan.
+        if ((e.key === 'Enter' || e.key === 'Tab') && !ean && draft.current != null && looksLikeEan(s) && onScan) {
+          e.preventDefault()
+          undo()
+          setText(null)
+          e.currentTarget.blur()
+          return onScan(s)
+        }
         if (e.key === 'Enter') {
           e.preventDefault()
-          // A handheld scanner types into whatever has focus. A 13-digit "quantity" is a scan, not stock.
-          if (!ean && looksLikeEan(s) && onScan) {
-            draft.current = null
-            save(start.current)
-            setText(null)
-            e.currentTarget.blur()
-            return onScan(s)
-          }
           if (onMove) onMove(1)
           else e.currentTarget.blur()
         } else if (e.key === 'ArrowDown' && onMove) { e.preventDefault(); onMove(1) }
@@ -95,8 +124,7 @@ export function Cell({ id, name, col, value, disabled, index, onMove, onScan, in
         else if (e.key === 'Escape') {
           e.stopPropagation()
           e.preventDefault()
-          if (!ean) save(start.current)
-          draft.current = null
+          undo()
           e.currentTarget.blur()
         }
       }}

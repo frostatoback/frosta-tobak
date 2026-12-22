@@ -1,3 +1,4 @@
+import { cleanEan, codeOk } from './num.ts'
 import type { Cat, CatRow } from './types.ts'
 
 /** Left out of the stocktake: Outlet, Mix Pack, Start Paket (including their subcategories). */
@@ -28,6 +29,7 @@ export interface ShopProduct {
   categories: { id: number; name: string }[]
   images: { src: string; thumbnail: string; srcset?: string }[]
   is_in_stock: boolean
+  global_unique_id?: string
 }
 export interface ShopCategory { id: number; name: string; parent: number; count: number }
 
@@ -75,7 +77,7 @@ export function buildCatalog(products: ShopProduct[], variations: ShopProduct[],
     const unit = p.prices?.currency_minor_unit ?? 2
     return {
       id: p.id, sku: p.sku, name: decode(p.name), img: thumb(p), link: p.permalink,
-      price: Math.round(Number(p.prices?.price || 0) * 10 ** (2 - unit)), inStock: !!p.is_in_stock,
+      price: Math.round(Number(p.prices?.price || 0) * 10 ** (2 - unit)), inStock: !!p.is_in_stock, ...(codeOk(p.global_unique_id ?? '') && { ean: cleanEan(p.global_unique_id!) }),
       hidden: hiddenIds.has(p.id), group: '', sub: '', cats: [], ...over,
     }
   }

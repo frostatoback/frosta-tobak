@@ -31,24 +31,35 @@ export async function makePdf(d: Doc): Promise<Blob> {
   const text = (s: string, x: number, y: number, size: number, bold = false, align: 'left' | 'right' = 'left', grey = 20) =>
     doc.setFont('Plex', bold ? 'bold' : 'normal').setFontSize(size).setTextColor(grey).text(s, x, y, { align })
 
+  /** Shrinks a text until it fits, and only then cuts it, with a visible mark. */
+  const fit = (raw: string, x: number, y: number, size: number, max: number, bold = false) => {
+    // The font has no emoji. Leave them out rather than printing empty boxes.
+    let s = raw.replace(/\p{Extended_Pictographic}|\u200d|\ufe0f/gu, '').trim()
+    doc.setFont('Plex', bold ? 'bold' : 'normal').setFontSize(size)
+    while (size > 6.5 && doc.getTextWidth(s) > max) doc.setFontSize((size -= 0.5))
+    if (doc.getTextWidth(s) > max) { while (s && doc.getTextWidth(`${s} …`) > max) s = s.slice(0, -1); s = `${s.trim()} …` }
+    text(s, x, y, size, bold)
+  }
   text('Inventeringslista', M, 18, 18, true)
-  text(exText(d), M, 24, 9.5, false, 'left', 90)
+  const ex: string[] = doc.setFont('Plex', 'normal').setFontSize(9.5).splitTextToSize(exText(d), W - 2 * M - 42)
+  ex.forEach((l, i) => text(l, M, 24 + i * 4.4, 9.5, false, 'left', 90))
+  const top = 29 + Math.max(0, ex.length - 1) * 4.4
   text(COMPANY, W - M, 17, 12, true, 'right')
   text(ORGNO, W - M, 22.5, 9.5, false, 'right', 90)
   const meta: [string, string][] = [['Bokslutsdatum', d.inv.closing], ['Bilaga nummer', d.inv.bilaga], ['Upprättat av', d.inv.madeBy], ['Bestyrks av', d.inv.attestedBy], ['Upprättat datum', d.inv.madeDate]]
   const mw = (W - 2 * M) / 5
   doc.setDrawColor(190).setLineWidth(0.2)
   meta.forEach(([k, v], i) => {
-    doc.rect(M + i * mw, 29, mw, 12)
-    text(k, M + i * mw + 2, 33, 7, false, 'left', 100)
-    text(doc.setFont('Plex', 'bold').setFontSize(10).splitTextToSize(v || ' ', mw - 4)[0], M + i * mw + 2, 38.3, 10, true)
+    doc.rect(M + i * mw, top, mw, 12)
+    text(k, M + i * mw + 2, top + 4, 7, false, 'left', 100)
+    fit(v, M + i * mw + 2, top + 9.3, 10, mw - 4, true)
   })
 
   const num = { halign: 'right' as const }
   const q = (v: number | null) => (v == null ? '' : fmtInt(v))
   const all = totals(d.lines)
   autoTable(doc, {
-    startY: 46, margin: { left: M, right: M, top: 14, bottom: 14 }, theme: 'plain', head: [HEAD], rowPageBreak: 'avoid', showFoot: 'lastPage',
+    startY: top + 17, margin: { left: M, right: M, top: 14, bottom: 14 }, theme: 'plain', head: [HEAD], rowPageBreak: 'avoid', showFoot: 'lastPage',
     body: d.lines.map((l) => [l.name, l.sku, q(l.lager), q(l.butik), l.eanPack, l.eanUnit, l.cost == null ? '' : fmtMoney(l.cost), !isCounted(l) ? '' : lineTotal(l) == null ? (lineQty(l) ? 'Pris saknas' : '') : fmtMoney(lineTotal(l)!)]),
     foot: [['Summa', '', fmtInt(all.lager), fmtInt(all.butik), '', '', '', fmtMoney(all.sum)]],
     styles: { font: 'Plex', fontSize: 7.6, cellPadding: { top: 1.15, bottom: 1.15, left: 1.4, right: 1.4 }, textColor: 20, lineColor: 215, lineWidth: { bottom: 0.1 } },
@@ -78,7 +89,7 @@ export async function makePdf(d: Doc): Promise<Blob> {
   ;[['Upprättat av', d.inv.madeBy], ['Bestyrks av', d.inv.attestedBy]].forEach(([k, v], i) => {
     const x = M + i * (sw + 16)
     doc.setDrawColor(20).setLineWidth(0.3).line(x, y, x + sw, y)
-    text(`${k}${v ? `: ${v}` : ''}`, x, y + 5, 9)
+    fit(`${k}${v ? `: ${v}` : ''}`, x, y + 5, 9, sw - 26)
     text('Ort och datum', x + sw, y + 5, 8, false, 'right', 90)
   })
   const pages = doc.getNumberOfPages()

@@ -1,5 +1,5 @@
 import { render } from 'preact'
 import './styles.css'
-import { App } from './ui/app.tsx'
+import { App, Guard } from './ui/app.tsx'
 
-render(<App />, document.getElementById('app')!)
+render(<Guard><App /></Guard>, document.getElementById('app')!)

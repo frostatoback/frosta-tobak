@@ -1,5 +1,5 @@
-import type { ComponentChildren } from 'preact'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { render, type ComponentChildren } from 'preact'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { native } from '../lib/shop.ts'
 import { store } from '../lib/store.ts'
 
@@ -23,11 +23,24 @@ export const Icon = ({ n, s = 20 }: { n: IconName; s?: number }) => (
   <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={PATHS[n]} /></svg>
 )
 
-export function Sheet({ title, onClose, children, wide, foot }: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean; foot?: ComponentChildren }) {
+const open: HTMLDialogElement[] = []
+export function Sheet({ title, onClose, children, wide, foot, kind }: { title: string; onClose: () => void; children: ComponentChildren; wide?: boolean; foot?: ComponentChildren; kind?: string }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => { ref.current?.showModal() }, [])
+  useLayoutEffect(() => {
+    const el = ref.current!, from = document.activeElement as HTMLElement | null
+    el.showModal()
+    open.push(el)
+    placeToasts()
+    return () => {
+      open.splice(open.indexOf(el), 1)
+      placeToasts()
+      el.close()
+      // Back to the row it was opened from. Not to a text field: that would raise the tablet's keyboard.
+      if (from?.isConnected && !(from instanceof HTMLInputElement)) from.focus({ preventScroll: true })
+    }
+  }, [])
   return (
-    <dialog ref={ref} class={wide ? 'sheet wide' : 'sheet'} aria-label={title}
+    <dialog ref={ref} class={wide ? 'sheet wide' : 'sheet'} aria-label={title} data-kind={kind}
       onCancel={(e) => { e.preventDefault(); onClose() }}
       onMouseDown={(e) => { if (e.target === ref.current) onClose() }}>
       <div class="sheet-in">
@@ -40,42 +53,60 @@ export function Sheet({ title, onClose, children, wide, foot }: { title: string;
 }
 
 type ToastMsg = { id: number; text: string; bad?: boolean; action?: { label: string; run: () => void } }
-let push: (t: Omit<ToastMsg, 'id'>) => void = () => {}
-export const toast = (text: string, o: { bad?: boolean; action?: ToastMsg['action'] } = {}) => push({ text, ...o })
-export function Toasts() {
-  const [list, set] = useState<ToastMsg[]>([])
-  const box = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    let n = 0
-    push = (t) => {
-      const id = ++n
-      set((l) => [...l.slice(-2), { ...t, id }])
-      setTimeout(() => set((l) => l.filter((x) => x.id !== id)), t.action || t.bad ? 8000 : 3500)
-    }
-    return () => { push = () => {} }
-  }, [])
-  // A popover is drawn above open dialogs, so messages are never hidden behind a sheet.
-  useEffect(() => {
-    const el = box.current
-    if (!el?.showPopover) return
-    if (el.matches(':popover-open')) el.hidePopover()
-    if (list.length) el.showPopover()
-  }, [list])
-  return (
-    <div class="toasts" ref={box} popover="manual" role="status" aria-live="polite">
-      {list.map((t) => (
-        <div key={t.id} class={t.bad ? 'toast bad' : 'toast'}>
-          <span>{t.text}</span>
-          {t.action && <button type="button" onClick={() => { t.action!.run(); set((l) => l.filter((x) => x.id !== t.id)) }}>{t.action.label}</button>}
-        </div>
-      ))}
+let toasts: ToastMsg[] = [], toastNo = 0
+const host = typeof document === 'undefined' ? null : document.createElement('div')
+if (host) {
+  host.className = 'toasts'
+  host.setAttribute('role', 'status')
+  host.setAttribute('aria-live', 'polite')
+  host.setAttribute('popover', 'manual')
+}
+/** An open dialog makes the rest of the page dead to touch, so messages with buttons have to sit inside the top one. */
+function placeToasts() {
+  if (!host) return
+  const home = open[open.length - 1] ?? document.body
+  if (host.parentNode !== home) home.append(host)
+  if (!host.showPopover) return
+  const shown = host.matches(':popover-open')
+  if (toasts.length && !shown) host.showPopover()
+  if (!toasts.length && shown) host.hidePopover()
+}
+const setToasts = (l: ToastMsg[]) => {
+  toasts = l
+  if (!host) return
+  render(<>{l.map((t) => (
+    <div key={t.id} class={t.bad ? 'toast bad' : 'toast'}>
+      <span>{t.text}</span>
+      {t.action && <button type="button" onClick={() => { drop(t.id); t.action!.run() }}>{t.action.label}</button>}
+      <button type="button" class="x" aria-label="Stäng meddelandet" onClick={() => drop(t.id)}><Icon n="close" s={16} /></button>
     </div>
-  )
+  ))}</>, host)
+  placeToasts()
+}
+const drop = (id: number) => setToasts(toasts.filter((t) => t.id !== id))
+/** Takes away old warnings once things have gone right. */
+export const calm = () => { if (toasts.some((t) => t.bad)) setToasts(toasts.filter((t) => !t.bad)) }
+export function toast(text: string, o: { bad?: boolean; action?: ToastMsg['action'] } = {}) {
+  const id = ++toastNo
+  // The same message twice is shown once, and never more than two at a time.
+  setToasts([...toasts.filter((t) => t.text !== text).slice(-1), { id, text, ...o }])
+  setTimeout(() => drop(id), o.action ? 10_000 : o.bad ? 7000 : 3500)
+}
+
+/** Runs one thing at a time: a double tap on a button does not do the work twice. */
+export function useOnce() {
+  const busy = useRef(false)
+  return async (f: () => unknown) => {
+    if (busy.current) return
+    busy.current = true
+    try { await f() } finally { busy.current = false }
+  }
 }
 
 type Ask = { title: string; body: ComponentChildren; yes: string; danger?: boolean; done: (ok: boolean) => void }
 let askFn: (a: Ask) => void = () => {}
 export const confirmBox = (title: string, body: ComponentChildren, yes: string, danger = false) => new Promise<boolean>((done) => askFn({ title, body, yes, danger, done }))
+export const confirmText = (title: string, text: string, yes: string) => confirmBox(title, <p>{text}</p>, yes)
 export function Confirms() {
   const [a, set] = useState<Ask | null>(null)
   useEffect(() => { askFn = set }, [])

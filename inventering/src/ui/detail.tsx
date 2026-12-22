@@ -1,12 +1,13 @@
 import { useState } from 'preact/hooks'
-import { fmtInt, fmtMoney, parseQty } from '../lib/num.ts'
-import { lineQty, lineTotal, OWN_GROUP, useStore } from '../lib/store.ts'
+import { fmtInt, fmtMoney } from '../lib/num.ts'
+import { isCounted, lineQty, lineTotal, OWN_GROUP, useStore } from '../lib/store.ts'
 import { Cell } from './cell.tsx'
-import { confirmBox, Icon, Sheet, Thumb, toast } from './kit.tsx'
+import { confirmBox, Icon, Sheet, Thumb, toast, useOnce } from './kit.tsx'
 import { ScanSheet } from './scan.tsx'
 
-export function Detail({ id, onClose }: { id: number; onClose: () => void }) {
+export function Detail({ id, onClose, onScan }: { id: number; onClose: () => void; onScan: (code: string) => void }) {
   const s = useStore()
+  const once = useOnce()
   const [scan, setScan] = useState<'' | 'eanUnit' | 'eanPack'>('')
   const l = s.line(id)
   if (!l) return null
@@ -17,7 +18,7 @@ export function Detail({ id, onClose }: { id: number; onClose: () => void }) {
       <label for={`d-${f}`}>{label}</label>
       <div>
         <button type="button" disabled={s.locked || !l[f]} onClick={() => s.addCount(id, f, -1)} aria-label={`Minska ${label.toLowerCase()}`}><Icon n="minus" /></button>
-        <Cell inputId={`d-${f}`} id={id} name={l.name} col={f} value={l[f]} disabled={s.locked} />
+        <Cell inputId={`d-${f}`} id={id} name={l.name} col={f} value={l[f]} disabled={s.locked} onScan={onScan} />
         <button type="button" disabled={s.locked} onClick={() => s.addCount(id, f, 1)} aria-label={`Öka ${label.toLowerCase()}`}><Icon n="plus" /></button>
       </div>
     </div>
@@ -28,18 +29,29 @@ export function Detail({ id, onClose }: { id: number; onClose: () => void }) {
         <button type="button" class="btn" disabled={s.locked} onClick={() => setScan(f)} aria-label={`Skanna ${label}`}><Icon n="scan" /></button></div></div>
   )
   const tot = lineTotal(l)
+  const worth = `${fmtInt(lineQty(l))} st${tot ? ` värda ${fmtMoney(tot)} kr` : ''}`
+  const removeOwn = () => once(async () => {
+    const other = await s.countedElsewhere(id)
+    const ok = await confirmBox('Ta bort artikeln?', <>
+      <p>{l.name} tas bort ur den här inventeringen{lineQty(l) > 0 && `, med ${worth}`}.</p>
+      {other.length > 0 && <p class="note">Den är också räknad i bokslut {other.map((i) => i.closing || 'utan datum').join(' och ')}. Där står den kvar med antal och pris.</p>}
+    </>, 'Ta bort', true)
+    if (ok) { onClose(); await s.deleteOwn(id) }
+  })
+  const leaveOut = () => once(async () => {
+    if (isCounted(l) && !(await confirmBox('Ta bort ur listan?', <p>Artikeln är räknad. {worth} försvinner ur summan. Antalet sparas och kommer tillbaka om du tar med artikeln igen.</p>, 'Ta bort ur listan', true))) return
+    const before = a.include
+    s.patchArticle(id, { include: 'out' })
+    onClose()
+    toast('Artikeln är borttagen ur listan. Du hittar den under Butiken.', { action: { label: 'Ångra', run: () => s.patchArticle(id, { include: before }) } })
+  })
   return (
-    <Sheet title={l.name} onClose={onClose} wide foot={<>
-      {!s.locked && (own
-        ? <button type="button" class="btn quiet" onClick={async () => { if (await confirmBox('Ta bort artikeln?', <p>{l.name} raderas med antal, pris och EAN.</p>, 'Ta bort', true)) { onClose(); s.deleteOwn(id) } }}>Ta bort artikeln</button>
+    <Sheet title={l.name} onClose={onClose} wide kind="detail" foot={<>
+      {!s.locked && (own && !r?.gone
+        ? <button type="button" class="btn quiet" onClick={removeOwn}>Ta bort artikeln</button>
         : why
-          ? <button type="button" class="btn" onClick={() => { s.patchArticle(id, { include: 'in' }); toast('Artikeln är med i listan.') }}>Ta med i listan</button>
-          : <button type="button" class="btn quiet" onClick={() => {
-              const before = a.include
-              s.patchArticle(id, { include: 'out' })
-              onClose()
-              toast('Artikeln är borttagen ur listan. Du hittar den under Butiken.', { action: { label: 'Ångra', run: () => s.patchArticle(id, { include: before }) } })
-            }}>Ta bort ur listan</button>)}
+          ? <button type="button" class="btn" onClick={() => { s.include(id); toast('Artikeln är med i listan.') }}>Ta med i listan</button>
+          : <button type="button" class="btn quiet" onClick={leaveOut}>Ta bort ur listan</button>)}
       <button type="button" class="btn primary" onClick={onClose}>Klar</button></>}>
       <div class="detail">
         <div class="d-side">
@@ -59,15 +71,14 @@ export function Detail({ id, onClose }: { id: number; onClose: () => void }) {
           <div class="steppers">{step('lager', 'Antal i lager')}{step('butik', 'Antal i butiken')}</div>
           <div class="d-grid">
             {ean('eanUnit', 'EAN för styck')}{ean('eanPack', 'EAN för paket')}
-            <div class="field"><label for="d-cost">Inköpspris per styck, exkl. moms</label><Cell inputId="d-cost" id={id} name={l.name} col="cost" value={l.cost} disabled={s.locked} /></div>
+            <div class="field"><label for="d-cost">Inköpspris per styck, exkl. moms</label><Cell inputId="d-cost" id={id} name={l.name} col="cost" value={l.cost} disabled={s.locked} onScan={onScan} /></div>
             <div class="field"><label for="d-pack">Antal styck i ett paket</label>
-              <input id="d-pack" class="cell" type="text" inputMode="numeric" maxLength={4} disabled={s.locked} placeholder="–" value={a.packSize ?? ''}
-                onInput={(e) => { const v = parseQty(e.currentTarget.value); if (v !== undefined) s.patchArticle(id, { packSize: v || null }) }} /></div>
+              <Cell inputId="d-pack" id={id} name={l.name} col="packSize" value={a.packSize} disabled={s.locked} onScan={onScan} /></div>
           </div>
           <p class="d-total"><span>{fmtInt(lineQty(l))} st × {l.cost == null ? 'inköpspris saknas' : `${fmtMoney(l.cost)} kr`}</span><strong>{tot == null ? '–' : `${fmtMoney(tot)} kr`}</strong></p>
         </div>
       </div>
-      {scan && <ScanSheet pick={(code) => { const c = s.setEan(id, scan, code); setScan(''); if (c) toast(`${code} används redan av ${c.sku} ${c.name}.`, { bad: true }) }} title={scan === 'eanUnit' ? 'Skanna EAN för styck' : 'Skanna EAN för paket'} onClose={() => setScan('')} />}
+      {scan && <ScanSheet pick={(code) => { const c = s.setEan(id, scan, code); setScan(''); if (c) toast(c.id === id ? `${code} är redan artikelns andra EAN.` : `${code} används redan av ${c.sku} ${c.name}.`, { bad: true }) }} title={scan === 'eanUnit' ? 'Skanna EAN för styck' : 'Skanna EAN för paket'} onClose={() => setScan('')} />}
     </Sheet>
   )
 }

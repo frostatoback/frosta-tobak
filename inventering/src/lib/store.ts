@@ -81,6 +81,11 @@ export class Store {
   private lineCache = new Map<number, Line>()
   private linesMemo: Line[] | null = null
 
+  /** The latest price set on many articles at once, kept so it can be undone. */
+  lastBulk: { cost: number; before: Map<number, number | null> } | null = null
+  /** Set when another window has taken over. Nothing is written after that. */
+  lost = false
+
   subscribe(f: () => void) { this.subs.add(f); return () => { this.subs.delete(f) } }
   private emit() { this.linesMemo = null; for (const f of [...this.subs]) f() }
 
@@ -122,7 +127,8 @@ export class Store {
   }
 
   get inv(): Inventory { return this.invs.find((i) => i.id === this.active) ?? this.invs[0] }
-  get locked() { return !!this.inv?.lockedAt }
+  /** True for a locked inventory, and for everything once another window has taken over. */
+  get locked() { return this.lost || !!this.inv?.lockedAt }
 
   async setActive(id: string) {
     this.active = this.invs.some((i) => i.id === id) ? id : this.invs[0].id
@@ -154,6 +160,7 @@ export class Store {
   }
 
   lock() {
+    if (this.locked) return
     const snap: SnapLine[] = this.lines().map(({ row: _row, ...l }) => l)
     this.patchInv({ lockedAt: Date.now(), snap, snapExcluded: this.excludedNames() })
     this.listV++
@@ -187,7 +194,7 @@ export class Store {
     const ex = this.settings.excluded.find((id) => r.cats.includes(id))
     if (ex) return this.catName(ex)
     if (r.hidden && !HIDDEN_WITHOUT_TWIN.has(r.parentSku ?? r.sku)) return 'Dold dubblett'
-    if (r.gone && !this.counts.has(r.id)) return 'Finns inte längre i butiken'
+    if (r.gone && !this.counts.has(r.id)) return r.id < 0 ? 'Borttagen av dig' : 'Finns inte längre i butiken'
     return ''
   }
 
@@ -205,12 +212,16 @@ export class Store {
 
   /** Every line in the active inventory, sorted by group, subgroup and name. */
   lines(): Line[] {
-    if (this.linesMemo) return this.linesMemo
-    const out: Line[] = this.inv?.snap
-      ? this.inv.snap.map((s) => ({ ...s, row: this.rows.get(s.id) ?? null }))
-      : [...this.rows.values()].filter((r) => !this.reason(r)).map((r) => this.toLine(r))
-    if (!this.inv?.snap) out.sort((a, b) => byGroup(a.group, b.group) || sv.compare(a.sub, b.sub) || sv.compare(a.name, b.name))
-    return (this.linesMemo = out)
+    return (this.linesMemo ??= this.inv?.snap ? this.inv.snap.map((s) => ({ ...s, row: this.rows.get(s.id) ?? null })) : this.liveLines())
+  }
+  /** The lines as they would be without a lock: current articles, prices and names. */
+  liveLines(): Line[] {
+    return [...this.rows.values()].filter((r) => !this.reason(r)).map((r) => this.toLine(r))
+      .sort((a, b) => byGroup(a.group, b.group) || sv.compare(a.sub, b.sub) || sv.compare(a.name, b.name))
+  }
+  /** Lines with stock that would leave the list if this category were excluded too. */
+  stockIn(cat: number): Line[] {
+    return this.locked ? [] : this.lines().filter((l) => isCounted(l) && l.row?.cats.includes(cat) && this.arts.get(l.id)?.include !== 'in')
   }
   line(id: number): Line | undefined {
     if (this.inv?.snap) return this.lines().find((l) => l.id === id)
@@ -255,8 +266,9 @@ export class Store {
     this.write(this.db.put('articles', a))
     this.emit()
   }
+  /** Returns false if the inventory is locked and nothing was changed. */
   async patchMany(list: { id: number; art?: Partial<Article>; count?: Partial<Pick<Count, 'lager' | 'butik'>> }[]) {
-    if (this.locked) return
+    if (this.locked || this.lost) return false
     const tx = this.db.transaction(['articles', 'counts'], 'readwrite')
     for (const { id, art, count } of list) {
       if (art) {
@@ -274,8 +286,25 @@ export class Store {
     await this.write(tx.done)
     this.listV++
     this.emit()
+    return true
+  }
+  async setCostMany(ids: number[], cost: number) {
+    const before = new Map(ids.map((id) => [id, this.article(id).cost]))
+    if (!(await this.patchMany(ids.map((id) => ({ id, art: { cost } }))))) return false
+    this.lastBulk = { cost, before }
+    this.emit()
+    return true
+  }
+  /** Puts the earlier prices back, except where someone has typed a new price since. */
+  async undoBulk() {
+    const b = this.lastBulk
+    if (!b || !(await this.patchMany([...b.before].filter(([id]) => this.article(id).cost === b.cost).map(([id, cost]) => ({ id, art: { cost } }))))) return false
+    this.lastBulk = null
+    this.emit()
+    return true
   }
 
+  private usedEans() { return new Set([...this.arts.values()].flatMap((a) => [a.eanUnit, a.eanPack]).filter(Boolean).map(eanKey)) }
   findEan(code: string): { id: number; pack: boolean } | null {
     const k = eanKey(code)
     if (!k) return null
@@ -316,11 +345,37 @@ export class Store {
     this.emit()
     return id
   }
-  deleteOwn(id: number) {
-    this.rows.delete(id); this.arts.delete(id); this.counts.delete(id); this.lineCache.delete(id)
-    this.write(Promise.all([this.db.delete('catalog', id), this.db.delete('articles', id), this.db.delete('counts', [this.active, id])]))
+  /** Other inventories, not locked, where this article has been counted. */
+  async countedElsewhere(id: number) {
+    const hit: Inventory[] = []
+    for (const i of this.invs) if (i.id !== this.active && !i.lockedAt && (await this.db.get('counts', [i.id, id]))) hit.push(i)
+    return hit
+  }
+  /** Removes an own article. If another open inventory has counted it, it stays there with its price. */
+  async deleteOwn(id: number) {
+    const r = this.rows.get(id)
+    if (this.locked || !r) return
+    const keep = (await this.countedElsewhere(id)).length > 0
+    this.counts.delete(id)
+    if (keep) this.rows.set(id, { ...r, gone: true })
+    else { this.rows.delete(id); this.arts.delete(id) }
+    this.lineCache.delete(id)
+    this.write(Promise.all([
+      this.db.delete('counts', [this.active, id]),
+      ...(keep ? [this.db.put('catalog', { ...r, gone: true })] : [this.db.delete('catalog', id), this.db.delete('articles', id)]),
+    ]))
     this.listV++
     this.emit()
+  }
+  /** Brings an article back into the list. */
+  include(id: number) {
+    const r = this.rows.get(id)
+    if (id < 0 && r?.gone) {
+      const nr = { ...r, gone: false }
+      this.rows.set(id, nr)
+      this.write(this.db.put('catalog', nr))
+    }
+    this.patchArticle(id, { include: 'in' })
   }
 
   patchSettings(v: Partial<Settings>) {
@@ -332,18 +387,20 @@ export class Store {
 
   /** Takes in a complete catalogue from the shop. Typed values live in other stores and are never touched. */
   async applyCatalog(fresh: { rows: CatRow[]; cats: Cat[]; shopTotal: number }, opt: { seed?: boolean; at?: number } = {}) {
+    if (this.lost) throw new Error('Appen används i ett annat fönster.')
     const first = ![...this.rows.keys()].some((id) => id > 0)
     const countedBefore = this.locked ? [] : [...this.counts.keys()].filter((id) => this.rows.has(id) && !this.reason(this.rows.get(id)!))
     const rep: SyncReport = { at: opt.at ?? Date.now(), shopTotal: fresh.shopTotal, added: [], gone: [], renamed: [], countedOut: [] }
     const next = new Map<number, CatRow>()
     for (const [id, r] of this.rows) if (id < 0) next.set(id, r)
     const label = (r: CatRow) => `${r.sku}  ${r.name}`
+    const wasOut = new Set([...this.rows.values()].filter((r) => !r.gone && this.reason(r)).map((r) => r.id))
     this.cats = fresh.cats
     for (const r of fresh.rows) {
       const old = this.rows.get(r.id)
       next.set(r.id, { ...r, shopQty: old?.shopQty })
       if (first) continue
-      if (!old || old.gone) { if (!this.reason(r)) rep.added.push(label(r)) }
+      if (!old || old.gone || wasOut.has(r.id)) { if (!this.reason(r)) rep.added.push(label(r)) }
       else if (old.name !== r.name || old.sku !== r.sku) rep.renamed.push(`${label(old)}  →  ${label(r)}`)
     }
     for (const [id, old] of this.rows) {
@@ -356,7 +413,15 @@ export class Store {
     this.report = rep
     this.lineCache.clear()
     this.listV++
-    const tx = this.db.transaction(['catalog', 'meta'], 'readwrite')
+    const tx = this.db.transaction(['catalog', 'articles', 'meta'], 'readwrite')
+    const used = this.usedEans()
+    for (const r of fresh.rows) {
+      const a = this.article(r.id)
+      if (!r.ean || a.eanUnit || used.has(eanKey(r.ean))) continue
+      used.add(eanKey(r.ean))
+      this.arts.set(r.id, { ...a, eanUnit: r.ean })
+      void tx.objectStore('articles').put({ ...a, eanUnit: r.ean })
+    }
     void tx.objectStore('catalog').clear()
     for (const r of next.values()) void tx.objectStore('catalog').put(r)
     void tx.objectStore('meta').put(fresh.cats, 'cats')
@@ -368,9 +433,10 @@ export class Store {
 
   /** Fills in empty fields from the shop's private data. What someone typed on the tablet always wins. */
   async applyExtras(list: { id: number; cost: number | null; ean: string; qty: number | null }[]) {
+    if (this.lost) throw new Error('Appen används i ett annat fönster.')
     const got = { cost: 0, ean: 0, qty: 0 }
     const tx = this.db.transaction(['articles', 'catalog', 'meta'], 'readwrite')
-    const used = new Set([...this.arts.values()].flatMap((a) => [a.eanUnit, a.eanPack]).filter(Boolean).map(eanKey))
+    const used = this.usedEans()
     for (const x of list) {
       const r = this.rows.get(x.id)
       if (!r) continue
@@ -403,8 +469,8 @@ export class Store {
   }
   markBackup() { this.lastBackup = Date.now(); this.write(this.db.put('meta', this.lastBackup, 'lastBackup')); this.emit() }
 
-  async restore(b: Backup) {
-    checkBackup(b)
+  async restore(raw: Backup) {
+    const b = checkBackup(raw)
     const tx = this.db.transaction(['catalog', 'articles', 'inventories', 'counts', 'meta'], 'readwrite')
     for (const s of ['catalog', 'articles', 'inventories', 'counts'] as const) {
       void tx.objectStore(s).clear()
@@ -420,15 +486,49 @@ export class Store {
   }
 }
 
-export function checkBackup(b: unknown): asserts b is Backup {
-  const x = b as Backup
-  const ok = x && x.app === 'xvapes-inventering' && x.version === 1
-    && Array.isArray(x.catalog) && x.catalog.every((r) => typeof r?.id === 'number' && typeof r.name === 'string' && Array.isArray(r.cats))
-    && Array.isArray(x.articles) && x.articles.every((r) => typeof r?.id === 'number')
-    && Array.isArray(x.inventories) && x.inventories.length > 0 && x.inventories.every((r) => typeof r?.id === 'string')
-    && Array.isArray(x.counts) && x.counts.every((r) => typeof r?.inv === 'string' && typeof r.id === 'number')
-    && Array.isArray(x.cats) && !!x.settings && Array.isArray(x.settings.excluded)
-  if (!ok) throw new Error('Filen är inte en säkerhetskopia från den här appen, eller så är den skadad.')
+/** Reads a backup field by field. A damaged file is refused here, so it can never replace good data. */
+export function checkBackup(raw: unknown): Backup {
+  type O = Record<string, unknown>
+  const no = (): never => { throw new Error('Filen är inte en säkerhetskopia från den här appen, eller så är den skadad. Inget har ändrats.') }
+  const obj = (v: unknown): O => (v && typeof v === 'object' && !Array.isArray(v) ? (v as O) : no())
+  const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : no())
+  const str = (v: unknown, d?: string): string => (typeof v === 'string' ? v : v === undefined && d !== undefined ? d : no())
+  const int = (v: unknown): number => (Number.isSafeInteger(v) ? (v as number) : no())
+  const pos = (v: unknown): number | null => (v == null ? null : int(v) >= 0 ? (v as number) : no())
+  const ints = (v: unknown) => arr(v).map(int), strs = (v: unknown) => arr(v).map((x) => str(x))
+  const b = obj(raw)
+  if (b.app !== 'xvapes-inventering' || b.version !== 1) no()
+  const snapLine = (v: unknown): SnapLine => {
+    const x = obj(v)
+    return { id: int(x.id), sku: str(x.sku), name: str(x.name), group: str(x.group), sub: str(x.sub, ''), lager: pos(x.lager), butik: pos(x.butik), eanPack: str(x.eanPack, ''), eanUnit: str(x.eanUnit, ''), cost: pos(x.cost) }
+  }
+  const invs = arr(b.inventories).map((v): Inventory => {
+    const x = obj(v)
+    const i: Inventory = { id: str(x.id), closing: str(x.closing), bilaga: str(x.bilaga), madeBy: str(x.madeBy), attestedBy: str(x.attestedBy), madeDate: str(x.madeDate), created: int(x.created) }
+    if (x.lockedAt == null) return i
+    return { ...i, lockedAt: int(x.lockedAt), snap: arr(x.snap).map(snapLine), snapExcluded: strs(x.snapExcluded) }
+  })
+  if (!invs.length) no()
+  const set = obj(b.settings), rep = b.report == null ? null : obj(b.report)
+  return {
+    app: 'xvapes-inventering', version: 1, at: int(b.at),
+    catalog: arr(b.catalog).map((v): CatRow => {
+      const x = obj(v)
+      return {
+        id: int(x.id), sku: str(x.sku), name: str(x.name), group: str(x.group), sub: str(x.sub, ''), img: str(x.img, ''), price: int(x.price), inStock: !!x.inStock, link: str(x.link, ''), cats: ints(x.cats), hidden: !!x.hidden,
+        ...(x.parentSku != null && { parentSku: str(x.parentSku) }), ...(x.parentId != null && { parentId: int(x.parentId) }), ...(x.gone ? { gone: true } : {}), ...(x.ean != null && { ean: str(x.ean) }), ...(x.shopQty != null && { shopQty: int(x.shopQty) }),
+      }
+    }),
+    articles: arr(b.articles).map((v): Article => {
+      const x = obj(v)
+      return { id: int(x.id), cost: pos(x.cost), eanUnit: str(x.eanUnit, ''), eanPack: str(x.eanPack, ''), packSize: pos(x.packSize), include: x.include === 'in' || x.include === 'out' ? x.include : '' }
+    }),
+    inventories: invs,
+    counts: arr(b.counts).map((v): Count => { const x = obj(v); return { inv: str(x.inv), id: int(x.id), lager: pos(x.lager), butik: pos(x.butik), at: int(x.at) } }),
+    cats: arr(b.cats).map((v): Cat => { const x = obj(v); return { id: int(x.id), name: str(x.name), parent: int(x.parent), count: int(x.count) } }),
+    settings: { excluded: ints(set.excluded), sound: set.sound !== false },
+    report: rep && { at: int(rep.at), shopTotal: int(rep.shopTotal), added: strs(rep.added), gone: strs(rep.gone), renamed: strs(rep.renamed), countedOut: strs(rep.countedOut) },
+  }
 }
 
 export const store = new Store()

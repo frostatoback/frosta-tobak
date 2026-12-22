@@ -41,7 +41,7 @@ final class Assets {
             URL url = new URL(SHOP + r.getUrl().getEncodedPath().substring("/shop".length()) + (q == null ? "" : "?" + q));
             HttpURLConnection c = (HttpURLConnection) url.openConnection();
             c.setConnectTimeout(20_000);
-            c.setReadTimeout(60_000);
+            c.setReadTimeout(25_000);
             // Never follow a redirect: the key must not be sent to another address.
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept", "application/json");
@@ -54,9 +54,9 @@ final class Assets {
             out.put("Cache-Control", "no-store");
             for (String k : new String[]{"X-WP-Total", "X-WP-TotalPages"}) if (c.getHeaderField(k) != null) out.put(k, c.getHeaderField(k));
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            String reason = c.getResponseMessage() == null || c.getResponseMessage().isEmpty() ? "Status" : c.getResponseMessage();
-            return new WebResourceResponse("application/json", "utf-8", code, reason, out, in == null ? none() : in);
-        } catch (IOException e) {
+            return new WebResourceResponse("application/json", "utf-8", code, code >= 400 ? "Error" : "OK", out, in == null ? none() : in);
+        } catch (IOException | RuntimeException e) {
+            // Also an odd answer that Android refuses to pass on. The page reports it as no contact.
             return empty(504, "Offline", "x-xv-offline");
         }
     }

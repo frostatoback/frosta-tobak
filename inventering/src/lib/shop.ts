@@ -39,10 +39,12 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 async function get<T>(path: string, auth = ''): Promise<{ data: T; total: number; pages: number }> {
   let last: unknown
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    // No point in trying again while the tablet itself is offline.
+    if (attempt && typeof navigator !== 'undefined' && navigator.onLine === false) break
     if (attempt) await wait(900 * attempt)
     const ctl = new AbortController()
-    const timer = setTimeout(() => ctl.abort(), 60_000)
+    const timer = setTimeout(() => ctl.abort(), 25_000)
     try {
       const res = await fetch(`${shopBase()}/wp-json/${path}`, {
         cache: 'no-store', signal: ctl.signal, credentials: 'omit', headers: auth ? { Authorization: auth } : {},
@@ -51,7 +53,8 @@ async function get<T>(path: string, auth = ''): Promise<{ data: T; total: number
       if (res.headers.get('x-xv-offline')) throw new TypeError('offline')
       if (res.status === 401 || res.status === 403) throw new ShopError('auth', 'Butiken godkände inte nyckeln. Kontrollera att den är rätt inklistrad och har behörigheten Läs.')
       if (!res.ok) throw new ShopError('http', `Butiken svarade med fel ${res.status}.`)
-      const data = (await res.json()) as T
+      let data: T
+      try { data = (await res.json()) as T } catch { throw new ShopError('http', 'Butiken svarade, men inte med produkter. Den kan vara i underhållsläge. Försök igen om en stund.') }
       return { data, total: Number(res.headers.get('x-wp-total') ?? -1), pages: Number(res.headers.get('x-wp-totalpages') ?? -1) }
     } catch (e) {
       last = e
@@ -61,6 +64,7 @@ async function get<T>(path: string, auth = ''): Promise<{ data: T; total: number
     }
   }
   if (last instanceof ShopError) throw last
+  if (shopBase() === SHOP && navigator.onLine) throw new ShopError('net', 'Butiken släpper bara in appen när den ligger på vapespecialisten.se eller är installerad som Android-app. Listan som redan finns fungerar ändå.')
   throw new ShopError('net', 'Ingen kontakt med vapespecialisten.se. Kontrollera nätet och försök igen.')
 }
 
@@ -76,7 +80,7 @@ async function pool<T>(jobs: (() => Promise<T>)[], size = 4): Promise<T[]> {
   return out
 }
 
-const F = '_fields=id,name,sku,type,parent,variation,permalink,prices,categories,images,is_in_stock'
+const F = '_fields=id,name,sku,type,parent,variation,permalink,prices,categories,images,is_in_stock,global_unique_id'
 
 /** Reads the whole catalogue. Throws rather than returning a partial one. */
 export async function fetchCatalog(progress: (done: number, total: number) => void) {
@@ -107,6 +111,7 @@ export async function fetchCatalog(progress: (done: number, total: number) => vo
   const variations = uniq([...vars.first.data, ...flat<ShopProduct>(more.slice(a, b))])
   const categories = uniq([...cat1.data, ...flat<ShopCategory>(more.slice(b, c))])
   const hidden = new Set([...hid.data, ...flat<{ id: number }>(more.slice(c))].map((x) => x.id))
+  if (!products.length || !categories.length) throw new ShopError('incomplete', 'Butiken svarade utan produkter eller kategorier. Inget har ändrats i listan. Försök igen om en stund.')
   if (products.length < prod.first.total || variations.length < vars.first.total || (cat1.total > 0 && categories.length < cat1.total)) {
     throw new ShopError('incomplete', `Bara ${products.length} av ${prod.first.total} produkter kom fram. Inget har ändrats i listan. Försök igen.`)
   }
@@ -143,9 +148,16 @@ export async function fetchExtras(key: string, secret: string, parentIds: number
   const total = Math.max(1, first.pages) + parentIds.length
   progress(++done, total)
   const step = (path: string) => () => get<V3[]>(path, auth).then((r) => (progress(++done, total), r.data))
+  const variations = (id: number) => async () => {
+    const path = (page: number) => `wc/v3/products/${id}/variations?per_page=100&page=${page}&${f}`
+    const one = await get<V3[]>(path(1), auth), out = [...one.data]
+    for (let p = 2; p <= one.pages; p++) out.push(...(await get<V3[]>(path(p), auth)).data)
+    progress(++done, total)
+    return out
+  }
   const rest = await pool([
     ...Array.from({ length: Math.max(0, first.pages - 1) }, (_, i) => step(url(i + 2))),
-    ...parentIds.map((id) => step(`wc/v3/products/${id}/variations?per_page=100&${f}`)),
+    ...parentIds.map(variations),
   ])
   return [first.data, ...rest].flat().map(readExtra)
 }

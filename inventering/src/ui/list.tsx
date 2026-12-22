@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { fmtInt, fmtMoney, fold, looksLikeEan, missingCost, parseMoney } from '../lib/num.ts'
+import { fmtInt, fmtMoney, fold, looksLikeEan, missingCost, parseMoney, pl } from '../lib/num.ts'
 import { byGroup, isCounted, lineQty, lineTotal, OWN_GROUP, totals, useStore } from '../lib/store.ts'
 import type { Inventory, Line } from '../lib/types.ts'
+import { getWaiting, setWaiting } from '../lib/waiting.ts'
 import { Cell, type Col } from './cell.tsx'
-import { confirmBox, Icon, Sheet, Thumb, toast, when } from './kit.tsx'
+import { confirmBox, Icon, Sheet, Thumb, toast, useOnce, when } from './kit.tsx'
 
 const FILTERS = {
   alla: ['Alla artiklar', () => true],
@@ -136,6 +137,7 @@ export function ListView({ onOpen, onScan }: { onOpen: (id: number) => void; onS
 function DocHead({ onInvs }: { onInvs: () => void }) {
   const s = useStore()
   const inv = s.inv
+  const [more, setMore] = useState(false)
   const f = (k: keyof Inventory, label: string, type: 'text' | 'date' = 'text', ph = '') => (
     <label class={`f-${k}`}><span>{label}</span>
       <input type={type as 'text'} value={(inv[k] as string) ?? ''} placeholder={ph} disabled={s.locked} maxLength={type === 'text' ? 80 : undefined} autocomplete="off"
@@ -148,7 +150,8 @@ function DocHead({ onInvs }: { onInvs: () => void }) {
         <h1>Inventeringslista <small>(Ingår ej: {listJoin(s.excludedNames()) || 'inget undantaget'})</small></h1>
         <button type="button" class="btn small" onClick={onInvs}>{s.locked ? <><Icon n="lock" s={16} />Låst {when(inv.lockedAt!)}</> : 'Inventeringar'}</button>
       </div>
-      <div class="doc-fields">
+      <button type="button" class="doc-more" aria-expanded={more} onClick={() => setMore(!more)}><span>Bokslut <b>{inv.closing || 'utan datum'}</b>{inv.bilaga && <> · Bilaga <b>{inv.bilaga}</b></>}</span><em>{more ? 'Dölj uppgifter' : 'Visa uppgifter'}</em></button>
+      <div class={more ? 'doc-fields open' : 'doc-fields'}>
         {f('closing', 'Bokslutsdatum', 'date')}{f('bilaga', 'Bilaga nummer', 'text', 'Nr')}{f('madeBy', 'Upprättat av', 'text', 'Namn')}{f('attestedBy', 'Bestyrks av', 'text', 'Namn')}{f('madeDate', 'Upprättat datum', 'date')}
       </div>
     </section>
@@ -204,7 +207,7 @@ function Table({ ids, onOpen, onScan, resetKey }: { ids: number[]; onOpen: (id: 
             const l = s.line(id), i = from + k
             if (!l) return null
             const tot = lineTotal(l), counted = isCounted(l)
-            const cell = (c: Col) => <span role="cell" class={`c-${c}`} data-label={{ lager: 'Lager', butik: 'Butiken', eanPack: 'EAN paket', eanUnit: 'EAN st', cost: 'Inköpspris' }[c]}>
+            const cell = (c: Exclude<Col, 'packSize'>) => <span role="cell" class={`c-${c}`} data-label={{ lager: 'Lager', butik: 'Butiken', eanPack: 'EAN paket', eanUnit: 'EAN st', cost: 'Inköpspris' }[c]}>
               <Cell id={id} name={l.name} col={c} value={l[c]} index={i} disabled={s.locked} onMove={(d) => move(i, c, d)} onScan={onScan} /></span>
             return (
               <div key={id} class={`row${counted ? ' counted' : ''}`} role="row" aria-rowindex={i + 2} style={{ transform: `translateY(${i * rowH}px)`, height: `${rowH}px` }}>
@@ -232,18 +235,20 @@ function Bulk({ ids, onClose }: { ids: number[]; onClose: () => void }) {
   const target = all ? ids : missing
   const v = parseMoney(txt)
   const ok = typeof v === 'number' && target.length > 0
-  const run = async () => {
-    if (!ok) return
-    const before = target.map((id) => ({ id, art: { cost: s.article(id).cost } }))
-    await s.patchMany(target.map((id) => ({ id, art: { cost: v } })))
-    toast(`Inköpspris ${fmtMoney(v)} kr satt på ${fmtInt(target.length)} artiklar.`, { action: { label: 'Ångra', run: () => void s.patchMany(before) } })
+  const once = useOnce()
+  const undo = async () => toast((await s.undoBulk()) ? 'De tidigare priserna är tillbaka.' : 'Inventeringen är låst. Lås upp den för att ångra priset.', { bad: s.locked })
+  const run = () => once(async () => {
+    if (!ok || !(await s.setCostMany(target, v))) return
+    toast(`Inköpspris ${fmtMoney(v)} kr satt på ${pl(target.length, 'artikel', 'artiklar')}.`, { action: { label: 'Ångra', run: undo } })
     onClose()
-  }
+  })
+  const last = s.lastBulk
   return (
     <Sheet title="Inköpspris på hela urvalet" onClose={onClose} foot={<>
       <button type="button" class="btn" onClick={onClose}>Avbryt</button>
-      <button type="button" class="btn primary" disabled={!ok} onClick={run}>Sätt pris på {fmtInt(target.length)} artiklar</button></>}>
-      <p>Gäller de {fmtInt(ids.length)} artiklar som visas i listan just nu. Välj varugrupp eller sök först för att träffa rätt.</p>
+      <button type="button" class="btn primary" disabled={!ok} onClick={run}>Sätt pris på {pl(target.length, 'artikel', 'artiklar')}</button></>}>
+      {last && <p class="note with-act"><span>Senast: {fmtMoney(last.cost)} kr på {pl(last.before.size, 'artikel', 'artiklar')}.</span><button type="button" class="btn" onClick={() => once(undo)}>Ångra det</button></p>}
+      <p>Gäller {ids.length === 1 ? 'den artikel' : `de ${fmtInt(ids.length)} artiklar`} som visas i listan just nu. Välj varugrupp eller sök först för att träffa rätt.</p>
       <label class="field"><span>Inköpspris per styck, exklusive moms</span>
         <input type="text" inputMode="decimal" value={txt} autofocus onInput={(e) => setTxt(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Enter' && run()} placeholder="0,00" aria-invalid={v === undefined} /></label>
       {v === undefined && <p class="err">Skriv ett belopp, till exempel 32,50.</p>}
@@ -260,8 +265,10 @@ function Own({ onClose }: { onClose: (id?: number) => void }) {
   const [name, setName] = useState('')
   const [sku, setSku] = useState('')
   const clash = sku.trim() && [...s.rows.values()].find((r) => r.sku === sku.trim())
+  const saved = useRef(false)
   const save = () => {
-    if (!name.trim() || clash) return
+    if (!name.trim() || clash || saved.current) return
+    saved.current = true
     onClose(s.saveOwn({ name: name.trim(), sku: sku.trim() }))
   }
   return (
@@ -278,13 +285,24 @@ function Own({ onClose }: { onClose: (id?: number) => void }) {
 
 function Inventories({ onClose }: { onClose: () => void }) {
   const s = useStore()
+  const once = useOnce()
   const t = totals(s.lines())
+  const unlock = async () => {
+    const now = totals(s.liveLines())
+    if (await confirmBox('Lås upp inventeringen?', <>
+      <p>Listan går att ändra igen och följer butikens nuvarande artiklar och de priser som gäller nu. Den frysta listan försvinner, så skapa en PDF först om du behöver den.</p>
+      {now.sum !== t.sum || now.n !== t.n
+        ? <p class="note">Priser eller artiklar har ändrats sedan den låstes. Summan går från {fmtMoney(t.sum)} kr till <b>{fmtMoney(now.sum)} kr</b>.</p>
+        : <p>Summan är fortfarande {fmtMoney(t.sum)} kr.</p>}</>, 'Lås upp', now.sum !== t.sum)) s.unlock()
+  }
+  const wait = getWaiting(s.active).length
   const lock = async () => {
     const ok = await confirmBox('Lås inventeringen?', <>
       <p>Listan fryses med dagens namn, priser och antal. Den ändras inte även om butiken eller priserna ändras senare.</p>
       <ul>
         <li>{fmtInt(t.counted)} av {fmtInt(t.n)} artiklar är räknade. De andra tas med som 0.</li>
         {t.noCost > 0 && <li class="err">{missingCost(t.noCost)} och ingår inte i summan.</li>}
+        {wait > 0 && <li class="err">{pl(wait, 'skannad kod är', 'skannade koder är')} inte kopplade till någon artikel och räknas inte. De finns under Skanna.</li>}
         <li>Summa {fmtMoney(t.sum)} kr</li>
       </ul></>, 'Lås')
     if (ok) { s.lock(); toast('Inventeringen är låst. Spara gärna en säkerhetskopia under Filer.') }
@@ -292,18 +310,18 @@ function Inventories({ onClose }: { onClose: () => void }) {
   return (
     <Sheet title="Inventeringar" onClose={onClose} foot={<>
       {s.locked
-        ? <button type="button" class="btn" onClick={async () => { if (await confirmBox('Lås upp?', <p>Listan går att ändra igen och följer butikens nuvarande artiklar.</p>, 'Lås upp')) s.unlock() }}>Lås upp</button>
-        : <button type="button" class="btn" onClick={lock}><Icon n="lock" s={18} />Lås den här</button>}
-      <button type="button" class="btn primary" onClick={async () => { await s.newInventory({}); onClose(); toast('Ny inventering skapad. Priser och EAN följer med, antalen börjar om.') }}>Ny inventering</button></>}>
+        ? <button type="button" class="btn" onClick={() => once(unlock)}>Lås upp</button>
+        : <button type="button" class="btn" onClick={() => once(lock)}><Icon n="lock" s={18} />Lås den här</button>}
+      <button type="button" class="btn primary" onClick={() => once(async () => { await s.newInventory({}); onClose(); toast('Ny inventering skapad. Priser och EAN följer med, antalen börjar om.') })}>Ny inventering</button></>}>
       <ul class="invs">
         {s.invs.map((i) => (
           <li key={i.id} class={i.id === s.active ? 'on' : ''}>
             <button type="button" onClick={async () => { await s.setActive(i.id); onClose() }}>
               <b>Bokslut {i.closing || 'utan datum'}</b>
-              <span>{[i.bilaga && `Bilaga ${i.bilaga}`, i.lockedAt ? 'Låst' : 'Öppen', `skapad ${new Date(i.created).toLocaleDateString('sv-SE')}`].filter(Boolean).join(' · ')}</span>
+              <span>{[i.bilaga && `Bilaga ${i.bilaga}`, i.lockedAt ? 'Låst' : 'Öppen', `skapad ${when(i.created)}`].filter(Boolean).join(' · ')}</span>
             </button>
             {s.invs.length > 1 && <button type="button" class="ibtn" aria-label={`Ta bort bokslut ${i.closing}`} onClick={async () => {
-              if (await confirmBox('Ta bort inventeringen?', <p>Alla antal i bokslut {i.closing || 'utan datum'} raderas från plattan. Det går inte att ångra.</p>, 'Ta bort', true)) await s.deleteInventory(i.id)
+              if (await confirmBox('Ta bort inventeringen?', <p>Alla antal i bokslut {i.closing || 'utan datum'} raderas från plattan. Det går inte att ångra.</p>, 'Ta bort', true)) { setWaiting(i.id, []); await s.deleteInventory(i.id) }
             }}><Icon n="close" s={18} /></button>}
           </li>
         ))}

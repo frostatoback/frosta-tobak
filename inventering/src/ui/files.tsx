@@ -2,10 +2,10 @@ import type { ComponentChildren } from 'preact'
 import { useRef, useState } from 'preact/hooks'
 import { docName, makePdf, makeXlsx, pickLines } from '../lib/exporters.ts'
 import { FIELD_LABEL, planImport, runImport, type Field, type ImportPlan } from '../lib/importer.ts'
-import { fmtInt, fmtMoney, isoDate, missingCost } from '../lib/num.ts'
+import { fmtInt, fmtMoney, isoDate, missingCost, pl } from '../lib/num.ts'
 import { native } from '../lib/shop.ts'
 import { checkBackup, totals, useStore } from '../lib/store.ts'
-import { confirmBox, Icon, Sheet, toast, when } from './kit.tsx'
+import { confirmBox, Icon, Sheet, toast, useOnce, when } from './kit.tsx'
 
 type Ready = { blob: Blob; name: string; uri?: string }
 const b64 = async (b: Blob) => new Promise<string>((ok, no) => {
@@ -33,7 +33,7 @@ export function FilesView() {
       const blob = await f(), n = native()
       const r: Ready = { blob, name }
       if (n) r.uri = n.saveFile(name, blob.type, await b64(blob)) || undefined
-      if (n && !r.uri) throw new Error('Filen gick inte att spara på plattan. Kontrollera att det finns ledigt utrymme.')
+      if (n && !r.uri) throw new Error('Filen gick inte att spara. Tillåt att appen sparar filer om plattan frågar, kontrollera att det finns ledigt utrymme och försök igen.')
       setReady(r)
       return true
     } catch (e) { toast(e instanceof Error ? e.message : 'Filen gick inte att skapa.', { bad: true }); return false } finally { setBusy('') }
@@ -52,10 +52,10 @@ export function FilesView() {
   const onRestore = async (f?: File) => {
     if (!f) return
     try {
-      let b: unknown
-      try { b = JSON.parse(await f.text()) } catch { b = null }
-      checkBackup(b)
-      const ok = await confirmBox('Återställ säkerhetskopian?', <p>Allt på den här plattan ersätts med kopian från {when(b.at)}, med {fmtInt(b.inventories.length)} inventeringar och {fmtInt(b.counts.length)} räknade rader.</p>, 'Ersätt allt', true)
+      let raw: unknown
+      try { raw = JSON.parse(await f.text()) } catch { raw = null }
+      const b = checkBackup(raw)
+      const ok = await confirmBox('Återställ säkerhetskopian?', <p>Allt på den här plattan ersätts med kopian från {when(b.at)}, med {pl(b.inventories.length, 'inventering', 'inventeringar')} och {pl(b.counts.length, 'räknad rad', 'räknade rader')}.</p>, 'Ersätt allt', true)
       if (!ok) return
       await s.restore(b)
       toast('Säkerhetskopian är återställd.')
@@ -66,7 +66,7 @@ export function FilesView() {
     <div class="page">
       <div class="cols">
         {card('Inventeringslista till bokslutet', <>
-          <p>Bokslut {s.inv.closing || 'utan datum'}{s.inv.bilaga && `, bilaga ${s.inv.bilaga}`}. {fmtInt(lines.length)} rader, summa <b>{fmtMoney(t.sum)} kr</b>.</p>
+          <p>Bokslut {s.inv.closing || 'utan datum'}{s.inv.bilaga && `, bilaga ${s.inv.bilaga}`}. {pl(lines.length, 'rad', 'rader')}, summa <b>{fmtMoney(t.sum)} kr</b>.</p>
           {(!s.inv.madeBy || !s.inv.attestedBy || !s.inv.bilaga || !s.inv.closing || !s.inv.madeDate) && <p class="note">Fyll i {[!s.inv.closing && 'bokslutsdatum', !s.inv.bilaga && 'bilaga nummer', !s.inv.madeBy && 'upprättat av', !s.inv.attestedBy && 'bestyrks av', !s.inv.madeDate && 'upprättat datum'].filter(Boolean).join(', ')} så kommer det med i filen.</p>}
           {t.noCost > 0 && <p class="err">{missingCost(t.noCost)} och ingår inte i summan.</p>}
           <fieldset class="radios">
@@ -119,20 +119,22 @@ function PlanBox({ plan, onClose }: { plan: ImportPlan; onClose: () => void }) {
   const [on, setOn] = useState(() => new Set<Field>(plan.fields.filter((f) => plan.stats[f].set)))
   const [replace, setReplace] = useState(true)
   const n = plan.fields.filter((f) => on.has(f)).reduce((x, f) => x + plan.stats[f].set - (replace ? 0 : plan.stats[f].replace), 0)
-  const run = async () => {
+  const once = useOnce()
+  const run = () => once(async () => {
     const r = await runImport(plan, on, replace, s)
-    toast(`${fmtInt(r.values)} värden inlästa på ${fmtInt(r.articles)} artiklar.`)
+    toast(`${pl(r.values, 'värde inläst', 'värden inlästa')} på ${pl(r.articles, 'artikel', 'artiklar')}.`)
     onClose()
-  }
+  })
   return (
-    <Sheet title="Läs in från filen" onClose={onClose} foot={<><button type="button" class="btn" onClick={onClose}>Avbryt</button><button type="button" class="btn primary" disabled={!n} onClick={run}>Läs in {fmtInt(n)} värden</button></>}>
-      <p>{fmtInt(plan.matched)} artiklar i filen matchar listan.</p>
+    <Sheet title="Läs in från filen" onClose={onClose} foot={<><button type="button" class="btn" onClick={onClose}>Avbryt</button><button type="button" class="btn primary" disabled={!n} onClick={run}>Läs in {pl(n, 'värde', 'värden')}</button></>}>
+      <p>{pl(plan.matched, 'artikel', 'artiklar')} i filen matchar listan.</p>
+      {plan.twice.length > 0 && <p class="note">{plan.twice.length === 1 ? 'En artikel' : `${fmtInt(plan.twice.length)} artiklar`} står på flera rader med olika värden: {plan.twice.slice(0, 12).join(', ')}{plan.twice.length > 12 && ' …'}. Den sista raden gäller. Antalen läggs inte ihop.</p>}
       <fieldset class="radios">{plan.fields.map((f) => { const x = plan.stats[f]; return (
-        <label key={f}><input type="checkbox" disabled={!x.set} checked={on.has(f)} onChange={() => { const c = new Set(on); if (c.has(f)) c.delete(f); else c.add(f); setOn(c) }} />{FIELD_LABEL[f]}: {x.set ? `${fmtInt(x.set)} nya värden${x.replace ? `, varav ${fmtInt(x.replace)} ersätter` : ''}` : 'inget nytt'}</label>) })}
+        <label key={f}><input type="checkbox" disabled={!x.set} checked={on.has(f)} onChange={() => { const c = new Set(on); if (c.has(f)) c.delete(f); else c.add(f); setOn(c) }} />{FIELD_LABEL[f]}: {x.set ? `${pl(x.set, 'nytt värde', 'nya värden')}${x.replace ? `, varav ${fmtInt(x.replace)} ersätter` : ''}` : 'inget nytt'}</label>) })}
         {plan.fields.some((f) => plan.stats[f].replace) && <label class="sep"><input type="checkbox" checked={replace} onChange={() => setReplace(!replace)} />Ersätt värden som redan är ifyllda</label>}
       </fieldset>
       {plan.unknown.length > 0 && <details><summary>{plan.unknown.length === 1 ? '1 rad' : `${fmtInt(plan.unknown.length)} rader`} känns inte igen och hoppas över</summary><p class="hint">{plan.unknown.slice(0, 60).join(', ')}{plan.unknown.length > 60 && ' …'}</p></details>}
-      {plan.bad.length > 0 && <details open><summary class="err">{fmtInt(plan.bad.length)} värden är ogiltiga eller upptagna och hoppas över</summary><ul>{plan.bad.slice(0, 40).map((x, i) => <li key={i}>{x}</li>)}</ul></details>}
+      {plan.bad.length > 0 && <details open><summary class="err">{plan.bad.length === 1 ? '1 värde är ogiltigt eller upptaget' : `${fmtInt(plan.bad.length)} värden är ogiltiga eller upptagna`} och hoppas över</summary><ul>{plan.bad.slice(0, 40).map((x, i) => <li key={i}>{x}</li>)}</ul></details>}
     </Sheet>
   )
 }

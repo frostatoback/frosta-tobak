@@ -16,6 +16,8 @@ export interface CatRow {
   parentSku?: string
   parentId?: number
   gone?: boolean
+  /** EAN from the shop's public product data, when someone has filled it in there. */
+  ean?: string
   /** Stock level reported by the shop (needs API key). Reference only, never used in the sum. */
   shopQty?: number | null
 }

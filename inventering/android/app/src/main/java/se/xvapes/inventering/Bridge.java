@@ -28,6 +28,7 @@ final class Bridge {
     /** Saves to the Downloads folder. Returns the file's address, or an empty string if it failed. */
     @JavascriptInterface
     public String saveFile(String name, String mime, String base64) {
+        if (!app.maySave()) return "";
         String safe = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
         ContentResolver r = app.getContentResolver();
         Uri uri = null;

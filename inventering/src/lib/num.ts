@@ -2,9 +2,12 @@
 export function parseMoney(s: string): number | null | undefined {
   const t = s.replace(/[\s\u00a0\u202f]|kr|sek/gi, '')
   if (!t) return null
+  // "1.234" may mean 1234 or 1,234 kr, so it has to be written in a clear way.
+  if (/^\d{1,3}\.\d{3}$/.test(t)) return undefined
   // "1.234,50" uses the dot as thousands separator; a lone dot is a decimal point.
   const n = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t
-  if (!/^\d{1,8}(\.\d{0,4})?$/.test(n) && !/^\.\d{1,4}$/.test(n)) return undefined
+  // At most six digits: a scanned EAN (8 digits or more) can never pass as a price.
+  if (!/^\d{1,6}(\.\d{0,4})?$/.test(n) && !/^\.\d{1,4}$/.test(n)) return undefined
   return Math.round(Number(n) * 100 + 1e-7)
 }
 
@@ -25,6 +28,8 @@ export const editMoney = (ore: number | null) =>
 export const cleanEan = (s: string) => s.replace(/[\s-]/g, '')
 /** Same goods, same key: scanners report UPC-A with or without the leading zero. */
 export const eanKey = (s: string) => cleanEan(s).replace(/^0+/, '').toUpperCase()
+/** Codes that can be saved on an article: EAN/UPC/ITF, or a short code of the supplier's own. */
+export const codeOk = (s: string) => { const c = cleanEan(s); return /^\d+$/.test(c) ? c.length >= 4 && c.length <= 14 : /^[0-9A-Za-z]{4,20}$/.test(c) }
 export const looksLikeEan = (s: string) => /^\d{8}$|^\d{12,14}$/.test(cleanEan(s))
 export function eanOk(s: string): boolean {
   const d = cleanEan(s)
@@ -42,3 +47,6 @@ export const fold = (s: string) =>
 
 /** "1 räknad artikel saknar" / "3 räknade artiklar saknar" */
 export const missingCost = (n: number) => `${n === 1 ? '1 räknad artikel' : `${fmtInt(n)} räknade artiklar`} saknar inköpspris`
+
+/** pl(1, 'ny artikel', 'nya artiklar') = "1 ny artikel" */
+export const pl = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1 ? one : many}`

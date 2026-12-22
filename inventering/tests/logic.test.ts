@@ -2,9 +2,11 @@ import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { buildCatalog, decode, type ShopProduct } from '../src/lib/catalog.ts'
-import { cleanEan, eanKey, eanOk, editMoney, fmtMoney, parseMoney, parseQty } from '../src/lib/num.ts'
+import { cleanEan, codeOk, eanKey, eanOk, editMoney, fmtMoney, parseMoney, parseQty } from '../src/lib/num.ts'
+import { planImport } from '../src/lib/importer.ts'
 import { readExtra } from '../src/lib/shop.ts'
 import { checkBackup, defaultClosing, Store, totals } from '../src/lib/store.ts'
+import { suggest } from '../src/lib/suggest.ts'
 
 const seed = JSON.parse(readFileSync(new URL('../public/catalog-seed.json', import.meta.url), 'utf8'))
 let n = 0
@@ -125,3 +127,62 @@ it('läser inköpspris och EAN ur WooCommerce-svar', () => {
   expect(readExtra({ id: 3, type: 'simple' })).toEqual({ id: 3, cost: null, ean: '', qty: null })
 })
 it('föreslår rätt bokslutsdatum', () => { expect(defaultClosing(new Date(2026, 11, 22))).toBe('2026-12-31'); expect(defaultClosing(new Date(2027, 0, 8))).toBe('2026-12-31') })
+
+describe('rättat efter granskning', () => {
+  let s: Store
+  beforeEach(async () => { s = await fresh() })
+  it('en streckkod kan aldrig bli ett pris, och ett tvetydigt belopp nekas', () => {
+    for (const x of ['7312040017348', '96385074', '1.234', '1000000']) expect(parseMoney(x)).toBeUndefined()
+    expect(parseMoney('999999,99')).toBe(99999999); expect(parseMoney('1.23')).toBe(123)
+  })
+  it('EAN: bara riktiga koder', () => {
+    for (const c of ['7312040017072', '96385074', 'X001ABCD', '1234']) expect(codeOk(c)).toBe(true)
+    for (const c of ['hej <b>', '73120400170727312040', '12', '']) expect(codeOk(c)).toBe(false)
+  })
+  it('egen artikel står kvar i en annan öppen inventering', async () => {
+    const id = s.saveOwn({ name: 'Glas', sku: '' }), a = s.active
+    s.patchArticle(id, { cost: 10000 }); s.setCount(id, 'lager', 4)
+    await s.newInventory({}); s.setCount(id, 'butik', 1); await s.deleteOwn(id)
+    expect(s.lines().some((l) => l.id === id)).toBe(false)
+    await s.setActive(a); expect(totals(s.lines()).sum).toBe(40000)
+    await s.deleteOwn(id); expect(s.rows.has(id)).toBe(false); expect(await s.db.get('articles', id)).toBeUndefined()
+  })
+  it('masspris går att ångra, men inte i en låst inventering, och rör inte pris som ändrats efteråt', async () => {
+    const [a, b, c] = s.lines()
+    s.patchArticle(a.id, { cost: 100 })
+    await s.setCostMany([a.id, b.id, c.id], 500); s.patchArticle(c.id, { cost: 700 })
+    s.lock(); expect(await s.undoBulk()).toBe(false); s.unlock()
+    expect(await s.undoBulk()).toBe(true)
+    expect([a, b, c].map((l) => s.line(l.id)!.cost)).toEqual([100, null, 700])
+  })
+  it('skadad säkerhetskopia nekas och rör inget', async () => {
+    const [a] = s.lines(); s.setCount(a.id, 'lager', 2); s.lock(); await new Promise((r) => setTimeout(r, 30))
+    const good = JSON.stringify(await s.backup()), t = new Store(); await t.open(`t${n++}`)
+    await t.restore(JSON.parse(good)); expect(t.locked).toBe(true); expect(totals(t.lines()).lager).toBe(2)
+    const broken: ((b: any) => void)[] = [(b) => { b.inventories[0].snap = 5 }, (b) => { b.inventories[0].snap[0].name = null }, (b) => { b.counts[0].lager = '2' }, (b) => { b.catalog[5].cats = [null] }, (b) => { b.settings.excluded = 'x' }, (b) => { b.cats[0] = 7 }]
+    for (const f of broken) { const b = JSON.parse(good); f(b); await expect(t.restore(b)).rejects.toThrow('skadad') }
+    expect(totals(t.lines()).lager).toBe(2)
+  })
+  it('EAN från butikens öppna fält fyller tomma, aldrig ifyllda eller upptagna', async () => {
+    const [a, b, c] = s.lines(), next = structuredClone(seed)
+    s.setEan(a.id, 'eanUnit', '4006381333931')
+    for (const r of next.rows) { if (r.id === a.id) r.ean = '96385074'; if (r.id === b.id) r.ean = '4006381333931'; if (r.id === c.id) r.ean = '7312040017072' }
+    await s.applyCatalog(next)
+    expect([a, b, c].map((l) => s.line(l.id)!.eanUnit)).toEqual(['4006381333931', '', '7312040017072'])
+  })
+  it('förslag för en ny kod: syskon till närmaste kända kod', () => {
+    const g = s.lines().filter((l) => l.name.startsWith('Elux Salt'))
+    expect(g.length).toBeGreaterThan(5)
+    expect(suggest(s, '5056598101010')).toEqual([])
+    s.setEan(g[0].id, 'eanUnit', '5056598101003')
+    const r = suggest(s, '5056598101010')
+    expect(r.length).toBeGreaterThan(3); expect(r.slice(0, 5).every((l) => l.name.startsWith('Elux Salt'))).toBe(true); expect(r.some((l) => l.id === g[0].id)).toBe(false)
+  })
+  it('import: dubbla rader och egna artiklar utan art.nr', async () => {
+    const [a] = s.lines(), id = s.saveOwn({ name: 'Glas, eget', sku: '' })
+    const f = new File([`Produktnamn;Art.nr;Antal i lager;Inköpspris\nx;${a.sku};3;10\nx;${a.sku};4;10\nGlas, eget;;5;2,50\nSumma;;12;\nOkänd;;1;\ny;${a.sku}x;1;1.234\n`], 'p.csv')
+    const p = await planImport(f, s)
+    expect(p.twice).toEqual([a.sku]); expect(p.unknown).toEqual(['Okänd', `${a.sku}x`]); expect(p.values.get(id)).toEqual({ lager: 5, cost: 250 })
+    await expect(planImport(new File([new Uint8Array([0x50, 0x4b, 3, 4, 9, 9])], 'x.xlsx'), s)).rejects.toThrow('skadad')
+  })
+})

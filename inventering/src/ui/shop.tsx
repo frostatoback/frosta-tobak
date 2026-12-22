@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'preact/hooks'
-import { fmtInt, fold } from '../lib/num.ts'
+import { fmtInt, fmtMoney, fold, pl } from '../lib/num.ts'
 import { HIDDEN_WITHOUT_TWIN } from '../lib/catalog.ts'
-import { useStore } from '../lib/store.ts'
+import { totals, useStore } from '../lib/store.ts'
 import type { CatRow } from '../lib/types.ts'
-import { Icon, Thumb, toast, when } from './kit.tsx'
+import { confirmBox, Icon, Thumb, toast, when } from './kit.tsx'
 import { sync, syncState } from './sync.ts'
 
 export function ShopView({ onOpen }: { onOpen: (id: number) => void }) {
@@ -58,10 +58,12 @@ export function ShopView({ onOpen }: { onOpen: (id: number) => void }) {
             s.patchSettings({ excluded: before.filter((x) => x !== id) })
             toast(`${s.catName(id)} är med i listan.`, { action: { label: 'Ångra', run: () => s.patchSettings({ excluded: before }) } })
           }}>({s.catName(id)}) <Icon n="close" s={14} /></button>)}</div>
-          <select value="" aria-label="Undanta en kategori till" onChange={(e) => {
+          <select value="" aria-label="Undanta en kategori till" onChange={async (e) => {
             const id = Number(e.currentTarget.value)
             e.currentTarget.value = ''
             if (!id) return
+            const hit = s.stockIn(id)
+            if (hit.length && !(await confirmBox(`Undanta ${s.catName(id)}?`, <p>{pl(hit.length, 'räknad artikel', 'räknade artiklar')} i kategorin faller ur listan. Summan minskar med {fmtMoney(totals(hit).sum)} kr. Antalen sparas och kommer tillbaka om du tar med kategorin igen.</p>, 'Undanta kategorin', true))) return
             const before = s.settings.excluded
             s.patchSettings({ excluded: [...before, id] })
             toast(`${s.catName(id)} ingår inte längre.`, { action: { label: 'Ångra', run: () => s.patchSettings({ excluded: before }) } })
@@ -77,7 +79,7 @@ export function ShopView({ onOpen }: { onOpen: (id: number) => void }) {
           <ul class="outs">
             {shown.slice(0, max).map(({ r, why: w }) => (
               <li key={r.id}><button type="button" class="c-name" onClick={() => onOpen(r.id)}><Thumb src={r.img} name={r.name} size={36} /><span><b>{r.name}</b><i>{r.sku} · ({w})</i></span></button>
-                <button type="button" class="btn small" onClick={() => { const b = s.article(r.id).include; s.patchArticle(r.id, { include: 'in' }); toast(`${r.name} är med i listan.`, { action: { label: 'Ångra', run: () => s.patchArticle(r.id, { include: b }) } }) }} disabled={s.locked}>Ta med</button></li>
+                <button type="button" class="btn small" onClick={() => { const b = s.article(r.id).include; s.include(r.id); toast(`${r.name} är med i listan.`, { action: { label: 'Ångra', run: () => s.patchArticle(r.id, { include: b }) } }) }} disabled={s.locked}>Ta med</button></li>
             ))}
           </ul>
           {!shown.length && <p class="hint">Inga artiklar här.</p>}
@@ -96,7 +98,7 @@ function Report() {
     <div class="report"><h3>Senaste hämtningen</h3>
       {!list.length && <p class="hint">Inga ändringar i sortimentet.</p>}
       {list.map(([k, label]) => <details key={k} open={k === 'countedOut'} class={k === 'countedOut' ? 'warned' : ''}><summary>{label} ({fmtInt(r[k].length)})</summary><ul>{r[k].slice(0, 300).map((x) => <li key={x}>{x}</li>)}</ul></details>)}
-      {r.enriched && <p class="hint">Från WooCommerce fylldes {fmtInt(r.enriched.cost)} inköpspriser och {fmtInt(r.enriched.ean)} EAN i. {fmtInt(r.enriched.qty)} artiklar har saldo på sajten.</p>}
+      {r.enriched && <p class="hint">Från WooCommerce fylldes {pl(r.enriched.cost, 'inköpspris', 'inköpspriser')} och {fmtInt(r.enriched.ean)} EAN i. {fmtInt(r.enriched.qty)} artiklar har saldo på sajten.</p>}
     </div>
   )
 }

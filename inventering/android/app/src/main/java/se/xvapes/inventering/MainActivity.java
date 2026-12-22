@@ -49,9 +49,14 @@ public class MainActivity extends Activity {
         setContentView(root);
         followInsets(root);
         start(root);
-        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
-        }
+        maySave();
+    }
+
+    /** Android 8 and 9 need a permission to write to the Downloads folder. Asks for it when it is missing. */
+    boolean maySave() {
+        if (Build.VERSION.SDK_INT >= 29 || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) return true;
+        runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE));
+        return false;
     }
 
     private static int major(String version) {
