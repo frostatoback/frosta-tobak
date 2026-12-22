@@ -13,10 +13,14 @@ type Place = 'lager' | 'butik'
 const PLACES = ['lager', 'butik'] as const
 const WHERE = { lager: 'i lager', butik: 'i butiken' }
 type Added = Partial<Record<Place, number>>
-/** `unit` is pieces per scan. `back` puts back codes that were waiting, and `linked` says that a new code was linked by it. */
-type Hit = { key: number; id: number; add: Added; at: Place; unit: number; before: Record<Place, number | null>; back?: () => void; linked?: boolean }
+/**
+ * `unit` is pieces per scan and `from` is what was counted before it. `keyed` means that a number has been given, so the
+ * next scan of the same article is another box and is added to it. `back` puts back codes that were waiting, and `linked` says that a new code was linked by it.
+ */
+type Hit = { key: number; id: number; add: Added; at: Place; unit: number; before: Record<Place, number | null>; from: Record<Place, number>; keyed?: boolean; back?: () => void; linked?: boolean }
 type Source = 'cam' | 'hand' | 'typed'
-const addText = (a: Added) => PLACES.filter((p) => a[p]).map((p) => `+${fmtInt(a[p]!)} ${WHERE[p]}`).join(', ')
+const signed = (n: number) => `${n < 0 ? '−' : '+'}${fmtInt(Math.abs(n))}`
+const addText = (a: Added) => PLACES.filter((p) => a[p]).map((p) => `${signed(a[p]!)} ${WHERE[p]}`).join(', ')
 
 /** Counts by scanning. With `pick` it only returns the first code. */
 export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { onClose: () => void; title?: string; pick?: (code: string) => void; first?: string; onOpen?: (id: number) => void; onFront?: () => void }) {
@@ -44,7 +48,7 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
     for (const p of PLACES) if (add[p]) s.addCount(id, p, add[p]!)
     calm()
     const p = now.current.place, at = add[p] ? p : p === 'lager' ? 'butik' : 'lager'
-    setHits((h) => [{ key: ++seq.current, id, add, at, unit, before, back, linked }, ...h].slice(0, 500))
+    setHits((h) => [{ key: ++seq.current, id, add, at, unit, before, from: { lager: before.lager ?? 0, butik: before.butik ?? 0 }, back, linked }, ...h].slice(0, 500))
   }
   /** Counts a known code. Scans of it that were still waiting belong to the same article and follow along. */
   const known = (f: { id: number; pack: boolean }, code: string, add: Added): boolean => {
@@ -106,42 +110,61 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
 
   const w = linking ? s.waiting.find((x) => x.code === linking) : undefined
   const top = hits[0], line = top && s.line(top.id)
+  const field: Place = top && !top.add[place] ? top.at : place
+  // The scans in a row of this article, back to the last time a number was given for it. The keypad replaces these scans.
+  const end = hits.findIndex((h, i) => i > 0 && (h.id !== top.id || h.keyed))
+  const run = hits.slice(0, end < 0 ? hits.length : end), base: Hit = run[run.length - 1]
+  const here = base ? (line![field] ?? 0) - base.from[field] : 0
+  const unit = base && run.every((h) => h.unit === base.unit) && here % base.unit === 0 ? base.unit : 1
+  const many = pad.key === top?.key ? pad.s || '0' : String(Math.max(0, here / unit))
+  /** Makes the row of scans one step with a number of its own. */
+  const settle = (total: number, from = base.from[field]) => {
+    const add: Added = {}, backs = run.flatMap((x) => x.back ?? [])
+    for (const p of PLACES) add[p] = p === field ? total - (base.before[p] ?? 0) : run.reduce((n, h) => n + (h.add[p] ?? 0), 0)
+    const one: Hit = { ...top, add, at: field, unit, before: base.before, from: { ...base.from, [field]: from }, keyed: true, back: backs.length ? () => backs.forEach((f) => f()) : undefined, linked: run.some((x) => x.linked) }
+    setHits((h) => [one, ...h.slice(run.length)])
+  }
+  const press = (d: string) => {
+    if (!top) return
+    const old = pad.key === top.key ? pad.s : ''
+    const t = d === 'back' ? (pad.key === top.key ? old : many).slice(0, -1) : (old + d).replace(/^0+(?=\d)/, '')
+    const total = base.from[field] + Number(t) * unit
+    if (total > 999999) { beep(false); return toast('Antalet kan vara högst 999 999.', { bad: true }) }
+    setPad({ key: top.key, s: t })
+    s.setCount(top.id, field, total)
+    settle(total)
+  }
+  const step = (d: number) => {
+    const now = line![field] ?? 0, next = Math.min(999999, Math.max(0, now + d))
+    s.setCount(top.id, field, next)
+    setPad({ key: 0, s: '' })
+    setHits(([h, ...rest]) => [{ ...h, add: { ...h.add, [field]: (h.add[field] ?? 0) + next - now }, from: { ...h.from, [field]: Math.min(h.from[field], next) } }, ...rest])
+  }
+  /** Back to how it was before the latest scan, with everything entered since then. */
   const undo = () => {
     if (!top) return
-    for (const p of PLACES) if (top.add[p] != null) s.takeBack(top.id, p, top.add[p]!, top.before[p])
+    for (const p of PLACES) s.setCount(top.id, p, top.before[p])
     top.back?.()
+    setPad({ key: 0, s: '' })
     setHits((h) => h.slice(1))
   }
   // Several scans of the same article in a row are shown as one.
-  const runs: { key: number; id: number; add: Added }[] = []
+  const runs: { key: number; id: number; add: Added; keyed?: boolean }[] = []
   for (const h of hits) {
     const r = runs[runs.length - 1]
-    if (r?.id === h.id) for (const p of PLACES) r.add[p] = (r.add[p] ?? 0) + (h.add[p] ?? 0)
+    if (r?.id === h.id && !h.keyed) for (const p of PLACES) r.add[p] = (r.add[p] ?? 0) + (h.add[p] ?? 0)
     else runs.push({ key: h.key, id: h.id, add: { ...h.add } })
   }
-  const field: Place = top && !top.add[place] ? top.at : place
-  // The keypad says how many there are in front of you: it replaces the scans in a row of this article, not what was counted earlier.
-  const other = field === 'lager' ? 'butik' : 'lager'
-  const end = hits.findIndex((h) => h.id !== top.id || h.unit !== top.unit || h.at !== field || !!h.add[other])
-  const run = hits.slice(0, end < 0 ? hits.length : end)
-  const many = pad.key === top?.key ? pad.s || '0' : String(run.reduce((n, h) => n + (h.add[field] ?? 0), 0) / (top?.unit ?? 1))
-  const press = (d: string) => {
-    if (!top || !run.length) return
-    const old = pad.key === top.key ? pad.s : ''
-    const t = d === 'back' ? (pad.key === top.key ? old : many).slice(0, -1) : (old + d).replace(/^0+(?=\d)/, '')
-    if (t.length > 5) return
-    const first = run[run.length - 1], n = Number(t) * top.unit, backs = run.flatMap((x) => x.back ?? [])
-    setPad({ key: top.key, s: t })
-    s.setCount(top.id, field, Math.min(999999, (first.before[field] ?? 0) + n))
-    setHits((h) => [{ ...top, add: { [field]: n }, before: first.before, back: backs.length ? () => backs.forEach((f) => f()) : undefined, linked: run.some((x) => x.linked) }, ...h.slice(run.length)])
-  }
+  // A total written by hand holds from now on. What is scanned after it is added.
+  const editedRef = useRef(() => {})
+  editedRef.current = () => { if (!top) return; setPad({ key: 0, s: '' }); settle(s.counts.get(top.id)?.[field] ?? 0, 0) }
   const camera = () => { localStorage.removeItem('xv-hand'); setUseCam(true) }
   const send = () => { const v = manual; setManual(''); if (v.trim()) onCode(v, 'typed') }
   return (
     <Sheet title={title ?? 'Skanna och räkna'} onClose={onClose} wide={!pick} kind="scan">
-      <div class={pick ? 'scan pick' : w ? 'scan linking' : 'scan'}>
-        {!useCam && line && !w && !pick && run.length > 0 ? <div class="pad">
-          <p>{top.unit > 1 ? `Hur många paket? ${top.unit} styck i varje.` : 'Hur många är det?'}</p>
+      <div class={pick ? 'scan pick' : w ? (useCam ? 'scan linking' : 'scan linking only') : 'scan'}>
+        {w && !useCam ? null : !useCam && line && !pick ? <div class="pad">
+          <p>{unit > 1 ? `Hur många paket? ${unit} styck i varje.` : 'Hur många är det?'}</p>
           <output aria-live="polite">{fmtInt(Number(many))}</output>
           <div class="keys">{['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => <button type="button" key={d} onClick={() => press(d)}>{d}</button>)}
             <button type="button" class="alt" onClick={camera}>Kamera</button><button type="button" onClick={() => press('0')}>0</button><button type="button" class="alt" aria-label="Sudda en siffra" onClick={() => press('back')}>Sudda</button></div>
@@ -166,11 +189,11 @@ export function ScanSheet({ onClose, title, pick, first, onOpen, onFront }: { on
             onDone={(id, pcs, back) => { s.setWaiting({ code: w.code, lager: 0, butik: 0 }); setLinking(''); beep(true); count(id, { lager: w.lager * pcs, butik: w.butik * pcs }, pcs, () => { back(); s.setWaiting(w); setLinking(w.code) }, true) }} />}
           {!w && !pick && (line ? (
             <div class="hit" key={top.key}>
-              <div class="hit-top"><Thumb src={line.row?.img ?? ''} name={line.name} size={56} /><div><b>{line.name}</b><span>Art.nr {line.sku || '–'}</span></div><em>{runs[0].add.lager && runs[0].add.butik ? <small>{addText(runs[0].add)}</small> : `+${fmtInt((runs[0].add.lager ?? 0) + (runs[0].add.butik ?? 0))}`}</em></div>
+              <div class="hit-top"><Thumb src={line.row?.img ?? ''} name={line.name} size={56} /><div><b>{line.name}</b><span>Art.nr {line.sku || '–'}</span></div><em>{runs[0].add.lager && runs[0].add.butik ? <small>{addText(runs[0].add)}</small> : signed(Math.max(here, 0))}</em></div>
               <div class="stepper"><label>Antal {WHERE[field]} nu</label><div>
-                <button type="button" disabled={!line[field]} onClick={() => s.addCount(line.id, field, -1)} aria-label="Minska"><Icon n="minus" /></button>
-                <Cell key={field} id={line.id} name={line.name} col={field} value={line[field]} onScan={(c) => codeRef.current(c, 'hand')} />
-                <button type="button" onClick={() => s.addCount(line.id, field, 1)} aria-label="Öka"><Icon n="plus" /></button></div></div>
+                <button type="button" disabled={!line[field]} onClick={() => step(-1)} aria-label="Minska"><Icon n="minus" /></button>
+                <Cell key={field} id={line.id} name={line.name} col={field} value={line[field]} onScan={(c) => codeRef.current(c, 'hand')} onEdited={() => editedRef.current()} />
+                <button type="button" onClick={() => step(1)} aria-label="Öka"><Icon n="plus" /></button></div></div>
               <button type="button" class="btn" onClick={undo}><Icon n="undo" s={18} />{top.linked ? 'Fel artikel, koppla om' : 'Ångra senaste skanningen'}</button>
             </div>
           ) : <p class="hint">Rikta kameran mot streckkoden eller använd en handskanner. Varje skanning lägger till 1 styck, eller hela paketet om det är paketets EAN. Har du många likadana skannar du en, skriver antalet och skannar nästa vara direkt.</p>)}

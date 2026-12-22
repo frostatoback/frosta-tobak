@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { fmtInt, fmtMoney, fold, looksLikeEan, missingCost, parseMoney, pl } from '../lib/num.ts'
+import { fmtInt, fmtMoney, fold, missingCost, parseMoney, pl } from '../lib/num.ts'
 import { byGroup, isCounted, lineQty, lineTotal, OWN_GROUP, totals, useStore } from '../lib/store.ts'
 import type { Inventory, Line } from '../lib/types.ts'
 import { Cell, type Col } from './cell.tsx'
@@ -77,9 +77,7 @@ export function ListView({ onOpen, onScan }: { onOpen: (id: number) => void; onS
           <input type="search" value={q} placeholder="Sök namn, art.nr eller EAN" aria-label="Sök artikel" enterKeyHint="search"
             onInput={(e) => setQ(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key !== 'Enter') return
-              const v = e.currentTarget.value.trim()
-              if (looksLikeEan(v) && !s.locked) { setQ(''); onScan(v) } else e.currentTarget.blur()
+              if (e.key === 'Enter') e.currentTarget.blur()
             }} />
           {q && <button type="button" class="clear" onClick={() => setQ('')} aria-label="Rensa sökning"><Icon n="close" s={16} /></button>}
         </label>

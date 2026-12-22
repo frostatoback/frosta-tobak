@@ -1,4 +1,4 @@
-import { gtinIn, readBurst, scanStart } from '../src/lib/scancode.ts'
+import { findScan, gtinIn, readBurst } from '../src/lib/scancode.ts'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -190,7 +190,7 @@ describe('rättat efter granskning', () => {
 
 describe('handskanner', () => {
   const keys = (parts: [string, number][]) => { let t = 0, before = ''; const out: { t: number; ch: string; before: string }[] = []; for (const [s, gap] of parts) for (const ch of s) { t += gap; out.push({ t, ch, before }); before += ch } return out }
-  const text = (k: ReturnType<typeof keys>) => k.slice(scanStart(k)).map((x) => x.ch).join('')
+  const text = (k: ReturnType<typeof keys>) => findScan(k).text
   it('håller isär skrivet antal och skanning', () => {
     expect(text(keys([['24', 120], ['7', 300], ['312040017348', 12]]))).toBe('7312040017348')
     expect(text(keys([['6', 100], ['7', 180], ['312040017348', 12]]))).toBe('7312040017348')
@@ -198,6 +198,13 @@ describe('handskanner', () => {
   it('klarar att Bluetooth hackar mitt i en kod', () => {
     expect(text(keys([['73120', 15], ['4', 150], ['0017348', 15]]))).toBe('7312040017348')
     expect(text(keys([['73', 15], ['1', 90], ['2040', 15], ['0', 190], ['17348', 15]]))).toBe('7312040017348')
+  })
+  it('klarar en paus på varje plats i koden, även efter första siffran', () => {
+    const C = '7340000000116'
+    for (let i = 1; i < C.length; i++) for (const ms of [70, 150, 190]) {
+      const k = keys([['15', 120], [C[0], 900], [C.slice(1, i), 12], [C[i], ms], [C.slice(i + 1), 12]]), f = findScan(k)
+      expect([f.text, k[f.start].before, f.avg]).toEqual([C, '15', 12])
+    }
   })
   it('hittar artikelnumret i GS1-koder och länkar', () => {
     expect(gtinIn('010731204001734817271231' + '10AB12')).toBe('7312040017348')

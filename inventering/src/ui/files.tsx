@@ -64,7 +64,7 @@ export function FilesView() {
   const card = (title: string, body: ComponentChildren, act: ComponentChildren) => <section class="panel"><h2>{title}</h2>{body}<div class="row-btns">{act}</div></section>
   return (
     <div class="page">
-      <div class="cols">
+      <div class="cols three">
         {card('Inventeringslista till bokslutet', <>
           <p>Bokslut {s.inv.closing || 'utan datum'}{s.inv.bilaga && `, bilaga ${s.inv.bilaga}`}. {pl(lines.length, 'rad', 'rader')}, summa <b>{fmtMoney(t.sum)} kr</b>.</p>
           {(!s.inv.madeBy || !s.inv.attestedBy || !s.inv.bilaga || !s.inv.closing || !s.inv.madeDate) && <p class="note">Fyll i {[!s.inv.closing && 'bokslutsdatum', !s.inv.bilaga && 'bilaga nummer', !s.inv.madeBy && 'upprättat av', !s.inv.attestedBy && 'bestyrks av', !s.inv.madeDate && 'upprättat datum'].filter(Boolean).join(', ')} så kommer det med i filen.</p>}

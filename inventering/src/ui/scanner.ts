@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'preact/hooks'
-import { type Key, readBurst, scanStart, STALL } from '../lib/scancode.ts'
+import { findScan, type Key, readBurst, STALL } from '../lib/scancode.ts'
 import { beep, toast } from './kit.tsx'
 
 /**
@@ -27,13 +27,10 @@ function begin(el: Field | null, now: number): Burst {
 /** What came since the burst began. Some tablets hide the keys from the page, so then it is read from the field. */
 function content(b: Burst): { text: string; before: string; avg: number } | null {
   if (!b.keys.length) return null
-  const i = b.ime ? 0 : scanStart(b.keys), first = b.keys[i]
-  let text = b.keys.slice(i).map((k) => k.ch).join('')
-  if (b.ime) {
-    if (!b.el || b.from == null || b.to == null) return null
-    text = b.el.value.slice(b.from, b.el.value.length - (first.before.length - b.to))
-  }
-  return { text, before: first.before, avg: (b.last - first.t) / Math.max(1, text.length - 1) }
+  if (!b.ime) { const f = findScan(b.keys); return { text: f.text, before: b.keys[f.start].before, avg: f.avg } }
+  if (!b.el || b.from == null || b.to == null) return null
+  const before = b.keys[0].before, text = b.el.value.slice(b.from, b.el.value.length - (before.length - b.to))
+  return { text, before, avg: (b.last - b.keys[0].t) / Math.max(1, text.length - 1) }
 }
 function put(el: Field, value: string) {
   if (el.value !== value) el.value = value

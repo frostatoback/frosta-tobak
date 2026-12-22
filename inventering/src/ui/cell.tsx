@@ -19,6 +19,8 @@ interface Props {
   index?: number
   onMove?: (dir: 1 | -1) => void
   onScan?: (code: string) => void
+  /** Called once when the field is left with another value than it had. */
+  onEdited?: () => void
   inputId?: string
 }
 
@@ -33,11 +35,12 @@ if (typeof document !== 'undefined') {
  * One editable value, saved on every keystroke. Whatever is not a valid value gives back the one that was there
  * before, never a part of what was typed: a barcode scanned into a quantity must not become stock.
  */
-export function Cell({ id, name, col, value, disabled, index, onMove, onScan, inputId }: Props) {
+export function Cell({ id, name, col, value, disabled, index, onMove, onScan, onEdited, inputId }: Props) {
   const ean = col === 'eanPack' || col === 'eanUnit'
   const [text, setText] = useState<string | null>(null)
   const draft = useRef<string | null>(null)
   const start = useRef<number | string | null>(null)
+  const typed = useRef(0)
   const edit = value == null ? '' : col === 'cost' ? editMoney(value as number) : String(value)
   const shown = value == null ? '' : col === 'cost' ? fmtMoney(value as number) : ean ? String(value) : fmtInt(value as number)
   const parse = PARSE[col] ?? parseQty
@@ -79,6 +82,7 @@ export function Cell({ id, name, col, value, disabled, index, onMove, onScan, in
       }
     }
     setText(null)
+    if (s != null && !ean && parse(s) !== undefined && parse(s) !== start.current) onEdited?.()
   }
   const leaveRef = useRef(leave)
   leaveRef.current = leave
@@ -94,6 +98,7 @@ export function Cell({ id, name, col, value, disabled, index, onMove, onScan, in
       value={text ?? shown}
       onFocus={(e) => {
         start.current = ean ? (value ?? '') : value
+        typed.current = 0
         flush = () => leaveRef.current()
         const el = e.currentTarget
         // Select at once, so typing (or a handheld scanner) that starts immediately replaces the old value.
@@ -107,8 +112,9 @@ export function Cell({ id, name, col, value, disabled, index, onMove, onScan, in
       onBlur={leave}
       onKeyDown={(e) => {
         const s = e.currentTarget.value
-        // A handheld scanner types into whatever has focus and ends with Enter or Tab. A 13-digit "quantity" is a scan.
-        if ((e.key === 'Enter' || e.key === 'Tab') && !ean && draft.current != null && looksLikeEan(s) && onScan) {
+        if (/^\d$/.test(e.key)) typed.current++
+        // A slow scanner is not recognised by its pace, but a 13-digit "quantity" that came key by key is a scan. A pasted one is not.
+        if ((e.key === 'Enter' || e.key === 'Tab') && !ean && draft.current != null && typed.current >= 8 && looksLikeEan(s) && onScan) {
           e.preventDefault()
           undo()
           setText(null)

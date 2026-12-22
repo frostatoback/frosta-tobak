@@ -135,10 +135,10 @@ export async function makeXlsx(d: Doc): Promise<Blob> {
   d.lines.forEach((l, i) => {
     const n = first + i
     const r = ws.getRow(n)
-    r.values = [l.name, l.sku, l.lager, l.butik, l.eanPack || null, l.eanUnit || null, l.cost == null ? null : l.cost / 100, { formula: `(C${n}+D${n})*G${n}`, result: (lineTotal(l) ?? 0) / 100 }, l.group]
+    r.values = [l.name, l.sku, l.lager, l.butik, l.eanPack || null, l.eanUnit || null, l.cost == null ? null : l.cost / 100, { formula: `IF(AND(G${n}="",C${n}+D${n}>0),"Pris saknas",(C${n}+D${n})*G${n})`, result: isCounted(l) && lineQty(l) > 0 && l.cost == null ? 'Pris saknas' : (lineTotal(l) ?? 0) / 100 }, l.group]
     r.getCell(5).numFmt = '@'; r.getCell(6).numFmt = '@'
     r.getCell(5).alignment = r.getCell(9).alignment = { horizontal: 'left', indent: 1 }
-    r.getCell(7).numFmt = '#,##0.00'; r.getCell(8).numFmt = '#,##0.00;-#,##0.00;""'
+    r.getCell(7).numFmt = '#,##0.00'; r.getCell(8).numFmt = '#,##0.00;-#,##0.00;""'; r.getCell(8).alignment = { horizontal: 'right' }
   })
   const s = ws.getRow(last + 1)
   s.values = ['Summa', null, { formula: `SUM(C${first}:C${last})`, result: all.lager }, { formula: `SUM(D${first}:D${last})`, result: all.butik }, null, null, null, { formula: `SUM(H${first}:H${last})`, result: all.sum / 100 }]

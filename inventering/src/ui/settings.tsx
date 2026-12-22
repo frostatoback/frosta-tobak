@@ -49,7 +49,7 @@ export function SettingsView() {
   const apple = /iPad|iPhone|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1
   return (
     <div class="page">
-      <div class="cols">
+      <div class="cols three">
         <section class="panel">
           <h2>Inköpspris, EAN och saldo från WooCommerce</h2>
           <p>Frivilligt. Finns uppgifterna i butiken fyller appen i dem åt dig. Det du själv har skrivit ersätts aldrig.</p>

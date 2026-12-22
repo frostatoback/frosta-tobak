@@ -8,18 +8,30 @@ export const PACE = 60
 export const STALL = 200
 
 /**
- * Where the scan begins among the last keys. A quantity typed just before the scan is left out: it was typed at a
- * person's pace, while a stall inside a scan has quick keys on both sides.
+ * Where the scan begins among the last keys, and its pace. A scanner may stall for a moment anywhere in a code, also
+ * right after its first figure, so the check digit decides: of the possible beginnings, the one that makes a valid
+ * number is the scan. Without one, everything that came without a longer pause belongs together, since nobody types a
+ * figure and pulls the trigger within a fifth of a second.
  */
-export function scanStart(keys: Key[]): number {
-  let i = keys.length - 1, stalls = 0
-  while (i > 0) {
-    const gap = keys[i].t - keys[i - 1].t
-    if (gap > PACE && (gap > STALL || ++stalls > 2 || i < 2 || keys[i - 1].t - keys[i - 2].t > PACE)) break
-    i--
+export function findScan(keys: Key[]): { start: number; text: string; avg: number } {
+  const from = (start: number) => {
+    const quick = keys.slice(start + 1).map((k, n) => k.t - keys[start + n].t).filter((g) => g <= PACE)
+    return { start, text: keys.slice(start).map((k) => k.ch).join(''), avg: quick.length ? quick.reduce((a, b) => a + b, 0) / quick.length : Infinity }
   }
-  return i
+  const starts: number[] = []
+  let i = keys.length - 1, stalls = 0
+  for (; i > 0; i--) {
+    const gap = keys[i].t - keys[i - 1].t
+    if (gap <= PACE) continue
+    starts.push(i)
+    if (gap > STALL || ++stalls > 2) break
+  }
+  if (!i) starts.push(0)
+  // The longest one: the end of an EAN-13 may happen to be a valid EAN-8.
+  starts.reverse()
+  return from(starts.find((n) => valid(from(n).text)) ?? starts[0])
 }
+const valid = (t: string) => eanOk(t.trim()) || !!gtinIn(t)
 
 /**
  * The article number inside what a 2D scanner may read on the same box: GS1 DataMatrix, GS1-128 or a GS1 web link.
