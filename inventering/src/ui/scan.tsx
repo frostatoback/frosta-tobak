@@ -194,7 +194,8 @@ function LinkEan({ w, last, onDone, onLater }: { w: Waiting; last?: number; onDo
           if (e.key === 'Enter' && q && found.length === 1) void link(found[0].id)
         }} />
       <ul class="pick-list" aria-label={q ? 'Träffar' : 'Troliga artiklar'}>{found.map((l) => <li key={l.id}><button type="button" onClick={() => link(l.id)}><Thumb src={l.row?.img ?? ''} name={l.name} size={36} /><b>{l.name}</b><span>{l[kind] ? 'har EAN' : l.sku}</span></button></li>)}
-        {q.trim() && !found.length && <li><p class="hint">Ingen artikel matchar.</p><button type="button" class="btn" onClick={own}><Icon n="plus" s={18} />Lägg till ”{q.trim().slice(0, 40)}” som egen artikel</button></li>}</ul>
+        {q.trim() && !found.length && <li><p class="hint">Ingen artikel matchar.</p><button type="button" class="btn" onClick={own}><Icon n="plus" s={18} />Lägg till ”{q.trim().slice(0, 40)}” som egen artikel</button></li>}
+        {!q.trim() && !found.length && <li><p class="hint">Skriv några bokstäver i namnet eller art.nr, så visas artiklarna här. Efter några kopplingar föreslår appen själv den troligaste.</p></li>}</ul>
       <div class="row-btns"><button type="button" class="btn" onClick={onLater}>Koppla senare</button></div>
     </div>
   )
