@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact'
 import { useRef, useState } from 'preact/hooks'
 import { docName, makePdf, makeXlsx, pickLines } from '../lib/exporters.ts'
 import { FIELD_LABEL, planImport, runImport, type Field, type ImportPlan } from '../lib/importer.ts'
-import { fmtInt, fmtMoney, isoDate } from '../lib/num.ts'
+import { fmtInt, fmtMoney, isoDate, missingCost } from '../lib/num.ts'
 import { native } from '../lib/shop.ts'
 import { checkBackup, totals, useStore } from '../lib/store.ts'
 import { confirmBox, Icon, Sheet, toast, when } from './kit.tsx'
@@ -68,7 +68,7 @@ export function FilesView() {
         {card('Inventeringslista till bokslutet', <>
           <p>Bokslut {s.inv.closing || 'utan datum'}{s.inv.bilaga && `, bilaga ${s.inv.bilaga}`}. {fmtInt(lines.length)} rader, summa <b>{fmtMoney(t.sum)} kr</b>.</p>
           {(!s.inv.madeBy || !s.inv.attestedBy || !s.inv.bilaga || !s.inv.closing || !s.inv.madeDate) && <p class="note">Fyll i {[!s.inv.closing && 'bokslutsdatum', !s.inv.bilaga && 'bilaga nummer', !s.inv.madeBy && 'upprättat av', !s.inv.attestedBy && 'bestyrks av', !s.inv.madeDate && 'upprättat datum'].filter(Boolean).join(', ')} så kommer det med i filen.</p>}
-          {t.noCost > 0 && <p class="err">{fmtInt(t.noCost)} räknade artiklar saknar inköpspris och ingår inte i summan.</p>}
+          {t.noCost > 0 && <p class="err">{missingCost(t.noCost)} och ingår inte i summan.</p>}
           <fieldset class="radios">
             <label><input type="radio" name="scope" checked={only} onChange={() => setOnly(true)} />Bara artiklar med antal ({fmtInt(pickLines(s.lines(), true).length)})</label>
             <label><input type="radio" name="scope" checked={!only} onChange={() => setOnly(false)} />Alla artiklar ({fmtInt(s.lines().length)})</label>
@@ -131,7 +131,7 @@ function PlanBox({ plan, onClose }: { plan: ImportPlan; onClose: () => void }) {
         <label key={f}><input type="checkbox" disabled={!x.set} checked={on.has(f)} onChange={() => { const c = new Set(on); if (c.has(f)) c.delete(f); else c.add(f); setOn(c) }} />{FIELD_LABEL[f]}: {x.set ? `${fmtInt(x.set)} nya värden${x.replace ? `, varav ${fmtInt(x.replace)} ersätter` : ''}` : 'inget nytt'}</label>) })}
         {plan.fields.some((f) => plan.stats[f].replace) && <label class="sep"><input type="checkbox" checked={replace} onChange={() => setReplace(!replace)} />Ersätt värden som redan är ifyllda</label>}
       </fieldset>
-      {plan.unknown.length > 0 && <details><summary>{fmtInt(plan.unknown.length)} rader känns inte igen och hoppas över</summary><p class="hint">{plan.unknown.slice(0, 60).join(', ')}{plan.unknown.length > 60 && ' …'}</p></details>}
+      {plan.unknown.length > 0 && <details><summary>{plan.unknown.length === 1 ? '1 rad' : `${fmtInt(plan.unknown.length)} rader`} känns inte igen och hoppas över</summary><p class="hint">{plan.unknown.slice(0, 60).join(', ')}{plan.unknown.length > 60 && ' …'}</p></details>}
       {plan.bad.length > 0 && <details open><summary class="err">{fmtInt(plan.bad.length)} värden är ogiltiga eller upptagna och hoppas över</summary><ul>{plan.bad.slice(0, 40).map((x, i) => <li key={i}>{x}</li>)}</ul></details>}
     </Sheet>
   )

@@ -56,6 +56,19 @@ export function App() {
     window.addEventListener('resize', fit)
     return () => { vv?.removeEventListener('resize', fit); window.removeEventListener('resize', fit) }
   }, [])
+  // The tablet's back button: close the top dialog, then return to the list, then leave the app.
+  useEffect(() => {
+    window.xvBack = () => {
+      const d = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].pop()
+      if (d) {
+        d.dispatchEvent(new Event('cancel', { cancelable: true }))
+        return true
+      }
+      if (view === 'lista') return false
+      setView('lista')
+      return true
+    }
+  }, [view])
   const startScan = (first?: string) => (s.locked ? toast('Inventeringen är låst. Lås upp den för att räkna.', { bad: true }) : setScan({ first }))
   useHandScanner(startScan, state === 'ok' && !scan && !open)
 

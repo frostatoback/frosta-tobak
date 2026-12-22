@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { fmtInt, fmtMoney, fold, looksLikeEan, parseMoney } from '../lib/num.ts'
+import { fmtInt, fmtMoney, fold, looksLikeEan, missingCost, parseMoney } from '../lib/num.ts'
 import { byGroup, isCounted, lineQty, lineTotal, OWN_GROUP, totals, useStore } from '../lib/store.ts'
 import type { Inventory, Line } from '../lib/types.ts'
 import { Cell, type Col } from './cell.tsx'
@@ -123,7 +123,7 @@ export function ListView({ onOpen, onScan }: { onOpen: (id: number) => void; onS
       <footer class="sum">
         <div class="progress"><span>Räknade <b>{fmtInt(t.counted)}</b> av {fmtInt(t.n)}</span><progress max={t.n || 1} value={t.counted} aria-label="Räknade artiklar" /></div>
         <dl><div><dt>I lager</dt><dd>{fmtInt(t.lager)} st</dd></div><div><dt>I butiken</dt><dd>{fmtInt(t.butik)} st</dd></div></dl>
-        {t.noCost > 0 && <button type="button" class="alert" onClick={() => { setQ(''); pick(''); setFilter('prisfel') }}><Icon n="warn" s={18} />{t.noCost === 1 ? '1 räknad artikel saknar' : `${fmtInt(t.noCost)} räknade artiklar saknar`} inköpspris</button>}
+        {t.noCost > 0 && <button type="button" class="alert" onClick={() => { setQ(''); pick(''); setFilter('prisfel') }}><Icon n="warn" s={18} />{missingCost(t.noCost)}</button>}
         <div class="grand"><span>Summa</span><strong>{fmtMoney(t.sum)} kr</strong></div>
       </footer>
       {dlg === 'bulk' && <Bulk ids={ids} onClose={() => setDlg('')} />}
@@ -284,7 +284,7 @@ function Inventories({ onClose }: { onClose: () => void }) {
       <p>Listan fryses med dagens namn, priser och antal. Den ändras inte även om butiken eller priserna ändras senare.</p>
       <ul>
         <li>{fmtInt(t.counted)} av {fmtInt(t.n)} artiklar är räknade. De andra tas med som 0.</li>
-        {t.noCost > 0 && <li class="err">{fmtInt(t.noCost)} räknade artiklar saknar inköpspris och ingår inte i summan.</li>}
+        {t.noCost > 0 && <li class="err">{missingCost(t.noCost)} och ingår inte i summan.</li>}
         <li>Summa {fmtMoney(t.sum)} kr</li>
       </ul></>, 'Lås')
     if (ok) { s.lock(); toast('Inventeringen är låst. Spara gärna en säkerhetskopia under Filer.') }

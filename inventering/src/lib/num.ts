@@ -39,3 +39,6 @@ export const isoDate = (d = new Date()) =>
 
 export const fold = (s: string) =>
   s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+
+/** "1 räknad artikel saknar" / "3 räknade artiklar saknar" */
+export const missingCost = (n: number) => `${n === 1 ? '1 räknad artikel' : `${fmtInt(n)} räknade artiklar`} saknar inköpspris`

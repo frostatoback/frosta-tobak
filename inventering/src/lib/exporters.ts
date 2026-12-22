@@ -1,5 +1,5 @@
 import { COMPANY, ORGNO } from './company.ts'
-import { fmtInt, fmtMoney } from './num.ts'
+import { fmtInt, fmtMoney, missingCost } from './num.ts'
 import { byGroup, isCounted, lineQty, lineTotal, totals, type Totals } from './store.ts'
 import type { Inventory, SnapLine } from './types.ts'
 
@@ -70,7 +70,7 @@ export async function makePdf(d: Doc): Promise<Blob> {
     columnStyles: { 1: num, 2: num, 3: num, 4: num }, didParseCell: (c) => { if (c.section !== 'body' && c.column.index > 0) c.cell.styles.halign = 'right' },
   })
   y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6
-  if (all.noCost) { text(`Obs: ${fmtInt(all.noCost)} räknade artiklar saknar inköpspris och ingår inte i summan.`, M, y, 9, true); y += 5 }
+  if (all.noCost) { text(`Obs: ${missingCost(all.noCost)} och ingår inte i summan.`, M, y, 9, true); y += 5 }
   text(`Inköpspriser exklusive moms. ${d.onlyStock ? 'Listan visar bara artiklar med antal.' : `${fmtInt(all.counted)} av ${fmtInt(all.n)} artiklar är räknade.`}${d.inv.lockedAt ? '' : ' Inventeringen är inte låst.'}`, M, y, 8, false, 'left', 90)
   if (y + 30 > H - 14) { doc.addPage(); y = 14 }
   y += 22
@@ -112,19 +112,21 @@ export async function makeXlsx(d: Doc): Promise<Blob> {
   ws.getCell('A5').value = 'Summa varulager'; ws.getCell('A5').font = { size: 9, color: { argb: 'FF666666' } }
   ws.getCell('A6').value = { formula: `SUM(H${first}:H${last})`, result: all.sum / 100 }
   ws.getCell('A6').font = { bold: true, size: 13 }; ws.getCell('A6').numFmt = '#,##0.00" kr"'; ws.getCell('A6').alignment = { horizontal: 'left' }
+  if (all.noCost) { ws.getCell('A7').value = `Obs: ${missingCost(all.noCost)} och ingår inte i summan.`; ws.getCell('A7').font = { bold: true, color: { argb: 'FFC8201A' } } }
   const head = ws.getRow(8)
   head.values = [...HEAD, 'Varugrupp']
   head.height = 20
   head.eachCell((c, i) => {
     c.font = { bold: true, color: { argb: 'FFFFFFFF' } }
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF141414' } }
-    c.alignment = { vertical: 'middle', horizontal: [3, 4, 7, 8].includes(i) ? 'right' : 'left' }
+    c.alignment = { vertical: 'middle', horizontal: [3, 4, 7, 8].includes(i) ? 'right' : 'left', indent: i === 5 || i === 9 ? 1 : 0 }
   })
   d.lines.forEach((l, i) => {
     const n = first + i
     const r = ws.getRow(n)
     r.values = [l.name, l.sku, l.lager, l.butik, l.eanPack || null, l.eanUnit || null, l.cost == null ? null : l.cost / 100, { formula: `(C${n}+D${n})*G${n}`, result: (lineTotal(l) ?? 0) / 100 }, l.group]
     r.getCell(5).numFmt = '@'; r.getCell(6).numFmt = '@'
+    r.getCell(5).alignment = r.getCell(9).alignment = { horizontal: 'left', indent: 1 }
     r.getCell(7).numFmt = '#,##0.00'; r.getCell(8).numFmt = '#,##0.00;-#,##0.00;""'
   })
   const s = ws.getRow(last + 1)

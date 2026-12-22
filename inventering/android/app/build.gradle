@@ -1,0 +1,46 @@
+plugins { id 'com.android.application' version '8.13.0' }
+
+// The signing key is never in the repository. Updates must be signed with the same key as the installed app.
+def ks = new Properties()
+def ksFile = rootProject.file('keystore.properties')
+if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+
+android {
+    namespace 'se.xvapes.inventering'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'se.xvapes.inventering'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        resourceConfigurations += ['sv']
+    }
+    signingConfigs {
+        release {
+            if (ksFile.exists()) {
+                storeFile rootProject.file(ks['storeFile'])
+                storePassword ks['storePassword']
+                keyAlias ks['keyAlias']
+                keyPassword ks['keyPassword']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (ksFile.exists()) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    androidResources { noCompress 'wasm' }
+}
+
+// The built web app (npm run build) is what the Android app shows.
+tasks.register('copyWeb', Sync) {
+    def dist = file("${rootDir}/../dist")
+    doFirst { if (!new File(dist, 'index.html').exists()) throw new GradleException('Kör först: npm run build') }
+    from(dist) { exclude 'sw.js', 'workbox-*.js', 'manifest.webmanifest' }
+    into 'src/main/assets/www'
+}
+preBuild.dependsOn copyWeb

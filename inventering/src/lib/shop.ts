@@ -5,6 +5,7 @@ export const SHOP = 'https://vapespecialisten.se'
 
 declare global {
   interface Window {
+    xvBack?: () => boolean
     XVNative?: {
       saveFile(name: string, mime: string, base64: string): string
       openFile(uri: string, mime: string): void
@@ -46,6 +47,8 @@ async function get<T>(path: string, auth = ''): Promise<{ data: T; total: number
       const res = await fetch(`${shopBase()}/wp-json/${path}`, {
         cache: 'no-store', signal: ctl.signal, credentials: 'omit', headers: auth ? { Authorization: auth } : {},
       })
+      // The Android app answers itself when the tablet has no contact with the shop.
+      if (res.headers.get('x-xv-offline')) throw new TypeError('offline')
       if (res.status === 401 || res.status === 403) throw new ShopError('auth', 'Butiken godkände inte nyckeln. Kontrollera att den är rätt inklistrad och har behörigheten Läs.')
       if (!res.ok) throw new ShopError('http', `Butiken svarade med fel ${res.status}.`)
       const data = (await res.json()) as T
